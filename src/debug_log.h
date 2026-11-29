@@ -15,5 +15,8 @@ typedef struct {
 
 // Records "<tag><detail>". The status page shows the lines without a password: no key in them.
 void debug_log_add(const char *tag, const char *detail);
-// Copies the lines into out (DEBUG_LOG_LINES entries), oldest first. Returns their number.
-int debug_log_copy(debug_line_t *out);
+// Forgets the lines. The numbering of the next ones goes on.
+void debug_log_clear(void);
+// Copies the lines into out (DEBUG_LOG_LINES entries), oldest first. Returns their number,
+// and in first that of the oldest one, lines being numbered from 0 since the start.
+int debug_log_copy(debug_line_t *out, uint32_t *first);

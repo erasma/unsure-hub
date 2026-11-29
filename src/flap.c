@@ -71,6 +71,13 @@ const char *flap_location_name(int location)
     }
 }
 
+int flap_location_from_name(const char *name)
+{
+    if (str_ieq(name, flap_location_name(FLAP_LOC_INSIDE))) return FLAP_LOC_INSIDE;
+    if (str_ieq(name, flap_location_name(FLAP_LOC_OUTSIDE))) return FLAP_LOC_OUTSIDE;
+    return -1;
+}
+
 bool flap_pet_known(const flap_t *f, int slot)
 {
     return slot >= 1 && slot <= FLAP_MAX_PETS &&
@@ -175,6 +182,114 @@ bool flap_parse_pets(const char *spec, char pets[FLAP_MAX_PETS][FLAP_NAME_LEN])
         p = next;
     }
     return true;
+}
+
+// A chip number as 6 bytes, the form of the long reports before encryption: for 15 digits,
+// country * 2^38 + number, little endian; for 10 hexadecimal digits, 5 bytes and a zero.
+static bool parse_chip(const char *s, size_t len, uint8_t out[FLAP_CHIP_LEN])
+{
+    char d[FLAP_CHIP_TEXT];
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] == ' ' || s[i] == '.' || s[i] == '-') continue;
+        if (!isxdigit((unsigned char)s[i]) || n >= sizeof d - 1) return false;
+        d[n++] = s[i];
+    }
+    d[n] = '\0';
+    memset(out, 0, FLAP_CHIP_LEN);
+    if (n == 10) {
+        for (int i = 0; i < 5; i++) {
+            char byte[3] = { d[2 * i], d[2 * i + 1], '\0' };
+            out[i] = (uint8_t)strtoul(byte, NULL, 16);
+        }
+    } else if (n == 15) {
+        uint64_t country = 0, number = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (!isdigit((unsigned char)d[i])) return false;
+            if (i < 3) country = country * 10 + (uint64_t)(d[i] - '0');
+            else number = number * 10 + (uint64_t)(d[i] - '0');
+        }
+        if (number >> 38) return false;
+        uint64_t value = country << 38 | number;
+        for (int i = 0; i < FLAP_CHIP_LEN; i++) out[i] = (uint8_t)(value >> (8 * i));
+    } else {
+        return false;
+    }
+    static const uint8_t none[FLAP_CHIP_LEN];    // all zero means "no chip"
+    return memcmp(out, none, FLAP_CHIP_LEN) != 0;
+}
+
+bool flap_parse_chips(const char *spec, flap_cfg_t *cfg)
+{
+    memset(cfg->numbers, 0, sizeof cfg->numbers);
+    cfg->numbered = 0;
+    const char *p = spec;
+    while (*p) {
+        while (*p == ' ' || *p == ',') p++;
+        if (!*p) break;
+        int slot = 0, digits = 0;
+        while (isdigit((unsigned char)*p) && digits < 3) { slot = slot * 10 + (*p++ - '0'); digits++; }
+        while (*p == ' ') p++;
+        if (!digits || slot < 1 || slot > FLAP_MAX_PETS || *p != ':') return false;
+        p++;
+        size_t n = strcspn(p, ",");
+        if (!parse_chip(p, n, cfg->numbers[slot - 1])) return false;
+        for (int i = 0; i < FLAP_MAX_PETS; i++) {    // a chip belongs to one pet
+            if (i != slot - 1 && (cfg->numbered & BIT_(i)) &&
+                !memcmp(cfg->numbers[i], cfg->numbers[slot - 1], FLAP_CHIP_LEN)) return false;
+        }
+        cfg->numbered |= (uint8_t)BIT_(slot - 1);
+        p += n;
+    }
+    return true;
+}
+
+void flap_format_chip(const uint8_t number[FLAP_CHIP_LEN], char out[FLAP_CHIP_TEXT])
+{
+    uint64_t value = 0;
+    for (int i = 0; i < FLAP_CHIP_LEN; i++) value |= (uint64_t)number[i] << (8 * i);
+    unsigned country = (unsigned)(value >> 38);
+    uint64_t id = value & ((1ULL << 38) - 1);
+    // the last byte of a microchip number holds the country code, other tags leave it empty
+    if (number[5] && country < 1000) {
+        snprintf(out, FLAP_CHIP_TEXT, "%03u%012llu", country % 1000u, (unsigned long long)(id % 1000000000000ULL));
+    } else {
+        snprintf(out, FLAP_CHIP_TEXT, "%02x%02x%02x%02x%02x",
+                 number[0], number[1], number[2], number[3], number[4]);
+    }
+}
+
+bool flap_parse_chip(const char *text, uint8_t number[FLAP_CHIP_LEN])
+{
+    return parse_chip(text, strlen(text), number);
+}
+
+void flap_format_chips(const flap_cfg_t *cfg, char *out, size_t len)
+{
+    size_t used = 0;
+    if (len) out[0] = '\0';
+    for (int i = 0; i < FLAP_MAX_PETS && used < len; i++) {
+        if (!(cfg->numbered & BIT_(i))) continue;
+        char text[FLAP_CHIP_TEXT];
+        flap_format_chip(cfg->numbers[i], text);
+        used += (size_t)snprintf(out + used, len - used, "%s%d:%s", used ? "," : "", i + 1, text);
+    }
+}
+
+uint16_t flap_country_number(const char *alpha2)
+{
+    static const struct { char code[3]; uint16_t number; } COUNTRIES[] = {
+        { "AT", 40 }, { "AU", 36 }, { "BE", 56 }, { "BG", 100 }, { "CA", 124 }, { "CH", 756 }, { "CY", 196 },
+        { "CZ", 203 }, { "DE", 276 }, { "DK", 208 }, { "EE", 233 }, { "ES", 724 }, { "FI", 246 }, { "FR", 250 },
+        { "GB", 826 }, { "GR", 300 }, { "HR", 191 }, { "HU", 348 }, { "IE", 372 }, { "IS", 352 }, { "IT", 380 },
+        { "JP", 392 }, { "LI", 438 }, { "LT", 440 }, { "LU", 442 }, { "LV", 428 }, { "MT", 470 }, { "NL", 528 },
+        { "NO", 578 }, { "NZ", 554 }, { "PL", 616 }, { "PT", 620 }, { "RO", 642 }, { "SE", 752 }, { "SI", 705 },
+        { "SK", 703 }, { "US", 840 },
+    };
+    for (size_t i = 0; i < sizeof COUNTRIES / sizeof COUNTRIES[0]; i++) {
+        if (str_ieq(alpha2, COUNTRIES[i].code)) return COUNTRIES[i].number;
+    }
+    return 0;
 }
 
 // ---- curfew ----
@@ -493,6 +608,11 @@ void flap_request_lock(flap_t *f, int mode, int64_t now_ms)
     publish(f, FLAP_PUB_LOCK, 0);
 }
 
+void flap_refuse_lock(flap_t *f, int mode, const char *reason)
+{
+    if (mode >= 0 && mode < FLAP_LOCK_COUNT) fail_cmd(f, reason, mode);
+}
+
 void flap_tick(flap_t *f, flap_time_t t, int64_t now_ms)
 {
     if (f->pending_target >= 0 && now_ms >= f->pending_deadline_ms) {
@@ -518,15 +638,30 @@ static void set_location(flap_t *f, int slot, flap_location_t loc, flap_time_t t
     f->dirty = true;
 }
 
+// A location given by the user instead of the flap; what names the action in the log.
+static void correct_location(flap_t *f, int slot, flap_location_t loc, flap_time_t t, const char *what)
+{
+    set_location(f, slot, loc, t);
+    char pet[FLAP_NAME_LEN];
+    flap_pet_name(f, slot, pet, sizeof pet);
+    flog(f, "MANUAL %s: %s -> %s", what, pet, flap_location_name(loc));
+}
+
 void flap_flip_pet(flap_t *f, int slot, flap_time_t t)
 {
     if (slot < 1 || slot > FLAP_MAX_PETS) return;
     flap_location_t loc = f->st.location[slot - 1] == FLAP_LOC_INSIDE ? FLAP_LOC_OUTSIDE : FLAP_LOC_INSIDE;
-    set_location(f, slot, loc, t);
-    char pet[FLAP_NAME_LEN];
-    flap_pet_name(f, slot, pet, sizeof pet);
-    flog(f, "MANUAL FLIP: %s -> %s", pet, flap_location_name(loc));
+    correct_location(f, slot, loc, t, "FLIP");
     publish(f, FLAP_PUB_PET, slot);
+}
+
+bool flap_set_pet_location(flap_t *f, int slot, int location, flap_time_t t)
+{
+    if (!flap_pet_known(f, slot) || (location != FLAP_LOC_INSIDE && location != FLAP_LOC_OUTSIDE)) return false;
+    // an unchanged location keeps its time
+    if (f->st.location[slot - 1] != location) correct_location(f, slot, (flap_location_t)location, t, "SET");
+    publish(f, FLAP_PUB_PET, slot);
+    return true;
 }
 
 static void emit_pet(flap_t *f, flap_time_t t, flap_dir_t dir, int slot, const char *flap_time)
@@ -572,6 +707,396 @@ static void emit_pet(flap_t *f, flap_time_t t, flap_dir_t dir, int slot, const c
     if (moved) publish(f, FLAP_PUB_PET, slot);
 }
 
+// ---- long reports ----
+
+// A long report is a 6 byte header, records of 31 bytes and a checksum. Offsets within a
+// record: 3..8 counter and time, 17..18 direction, 19..24 chip.
+#define LONG_HEADER 6
+#define LONG_RECORD 31
+
+static bool is_long_report(size_t n)
+{
+    return n >= LONG_HEADER + LONG_RECORD + 1 && (n - LONG_HEADER - 1) % LONG_RECORD == 0;
+}
+
+static const flap_chip_t *find_chip(const flap_t *f, const flap_passage_t *p)
+{
+    if (memcmp(f->st.calib.hdr, p->hdr, 2)) return NULL;
+    for (int i = 0; i < FLAP_MAX_CHIPS; i++) {
+        const flap_chip_t *c = &f->st.calib.chips[i];
+        if (c->slot && c->pos == p->pos && !memcmp(c->chip, p->chip, FLAP_CHIP_LEN)) return c;
+    }
+    return NULL;
+}
+
+static bool is_blank(const uint8_t number[FLAP_CHIP_LEN])
+{
+    static const uint8_t none[FLAP_CHIP_LEN];
+    return !memcmp(number, none, FLAP_CHIP_LEN);
+}
+
+static int slot_of_number(const flap_t *f, const uint8_t number[FLAP_CHIP_LEN])
+{
+    for (int i = 0; i < FLAP_MAX_PETS; i++) {
+        if ((f->cfg.numbered & BIT_(i)) && !memcmp(f->cfg.numbers[i], number, FLAP_CHIP_LEN)) return i + 1;
+    }
+    return 0;
+}
+
+bool flap_passage_number(const flap_t *f, const flap_passage_t *p, uint8_t number[FLAP_CHIP_LEN])
+{
+    const flap_chip_key_t *k = &f->st.chip_key;
+    if (memcmp(k->hdr, p->hdr, 2) || !(k->known & BIT_(p->pos))) return false;
+    for (int i = 0; i < FLAP_CHIP_LEN; i++) number[i] = p->chip[i] ^ k->key[p->pos][i];
+    return true;
+}
+
+int flap_passage_slot(const flap_t *f, const flap_passage_t *p)
+{
+    uint8_t number[FLAP_CHIP_LEN];
+    if (flap_passage_number(f, p, number)) {
+        if (is_blank(number)) return FLAP_NOT_A_PET;
+        int slot = slot_of_number(f, number);
+        if (slot) return slot;
+    }
+    const flap_chip_t *c = find_chip(f, p);
+    return c ? c->slot : 0;
+}
+
+int flap_passage_dir(const flap_t *f, const flap_passage_t *p)
+{
+    const flap_calib_t *c = &f->st.calib;
+    if (memcmp(c->hdr, p->hdr, 2) || !(c->out_known & BIT_(p->pos))) return -1;
+    const uint8_t *out = c->out[p->pos];
+    if (p->code[0] == out[0] && p->code[1] == out[1]) return FLAP_DIR_OUT;
+    // coming in only differs from going out by the lowest bit, whatever the key
+    if (p->code[0] == (out[0] ^ 1) && p->code[1] == (out[1] ^ 1)) return FLAP_DIR_IN;
+    return -1;
+}
+
+static bool is_pet(int slot)
+{
+    return slot >= 1 && slot <= FLAP_MAX_PETS;
+}
+
+static const flap_passage_t *passage_by_id(const flap_t *f, uint32_t id)
+{
+    for (int i = 0; i < FLAP_PASSAGES && id; i++) {
+        if (f->passages[i].id == id) return &f->passages[i];
+    }
+    return NULL;
+}
+
+// The calibration of the session of p, emptied first if it belonged to another session.
+static flap_calib_t *calib_for(flap_t *f, const flap_passage_t *p)
+{
+    flap_calib_t *c = &f->st.calib;
+    if (memcmp(c->hdr, p->hdr, 2)) {
+        memset(c, 0, sizeof *c);
+        memcpy(c->hdr, p->hdr, 2);
+    }
+    f->dirty = true;
+    return c;
+}
+
+// Gives a chip number to a pet slot (0: to none) and takes it away from any other.
+static void set_number(flap_t *f, int slot, const uint8_t number[FLAP_CHIP_LEN])
+{
+    for (int i = 0; i < FLAP_MAX_PETS; i++) {
+        if ((f->cfg.numbered & BIT_(i)) && !memcmp(f->cfg.numbers[i], number, FLAP_CHIP_LEN)) {
+            f->cfg.numbered &= (uint8_t)~BIT_(i);
+            memset(f->cfg.numbers[i], 0, FLAP_CHIP_LEN);
+        }
+    }
+    if (slot) {
+        memcpy(f->cfg.numbers[slot - 1], number, FLAP_CHIP_LEN);
+        f->cfg.numbered |= (uint8_t)BIT_(slot - 1);
+    }
+    f->cfg_dirty = true;
+}
+
+bool flap_assign_chip(flap_t *f, uint32_t id, int slot)
+{
+    const flap_passage_t *p = passage_by_id(f, id);
+    if (!p || slot < 0 || slot > FLAP_NOT_A_PET) return false;
+    uint8_t number[FLAP_CHIP_LEN];
+    if (flap_passage_number(f, p, number) && !is_blank(number)) {
+        if (is_pet(slot)) {
+            // the number goes with the pet; a value named by hand is no longer needed
+            set_number(f, slot, number);
+            flap_chip_t *named = (flap_chip_t *)find_chip(f, p);
+            if (named) {
+                named->slot = 0;
+                f->dirty = true;
+            }
+            char text[FLAP_CHIP_TEXT], pet[FLAP_NAME_LEN];
+            flap_format_chip(number, text);
+            flap_pet_name(f, slot, pet, sizeof pet);
+            flog(f, "Chip %s is now '%s'", text, pet);
+            return true;
+        }
+        if (slot_of_number(f, number)) set_number(f, 0, number);
+    }
+    flap_calib_t *c = calib_for(f, p);
+    flap_chip_t *entry = (flap_chip_t *)find_chip(f, p);
+    for (int i = 0; i < FLAP_MAX_CHIPS && !entry && slot; i++) {
+        if (!c->chips[i].slot) entry = &c->chips[i];
+    }
+    if (!entry) return !slot;     // nothing to forget, or no room left
+    entry->slot = (uint8_t)slot;
+    entry->pos = p->pos;
+    memcpy(entry->chip, p->chip, FLAP_CHIP_LEN);
+    char pet[FLAP_NAME_LEN] = "not a pet";
+    if (slot != FLAP_NOT_A_PET) flap_pet_name(f, slot, pet, sizeof pet);    // 0 = "unknown"
+    flog(f, "Chip of passage %u is now '%s'", (unsigned)id, pet);
+    return true;
+}
+
+bool flap_label_passage(flap_t *f, uint32_t id, flap_dir_t dir)
+{
+    const flap_passage_t *p = passage_by_id(f, id);
+    // other records have direction bytes that mean nothing: they must not calibrate
+    if (!p || !is_pet(flap_passage_slot(f, p)) || (dir != FLAP_DIR_IN && dir != FLAP_DIR_OUT)) return false;
+    flap_calib_t *c = calib_for(f, p);
+    uint8_t flip = dir == FLAP_DIR_IN;
+    c->out[p->pos][0] = p->code[0] ^ flip;
+    c->out[p->pos][1] = p->code[1] ^ flip;
+    c->out_known |= (uint8_t)BIT_(p->pos);
+    flog(f, "Passage %u was going %s: direction of record %u calibrated", (unsigned)id, flap_dir_name(dir),
+         p->pos + 1u);
+    return true;
+}
+
+void flap_reset_calibration(flap_t *f)
+{
+    memset(&f->st.calib, 0, sizeof f->st.calib);
+    memset(&f->st.chip_key, 0, sizeof f->st.chip_key);
+    memset(f->seen, 0, sizeof f->seen);
+    f->dirty = true;
+    flog(f, "Chip names and directions forgotten");
+}
+
+// Remembers the chip values of the session, to find the key of their position.
+static void note_chip(flap_t *f, const flap_passage_t *p)
+{
+    if (memcmp(f->seen_hdr, p->hdr, 2)) {
+        memset(f->seen, 0, sizeof f->seen);
+        memcpy(f->seen_hdr, p->hdr, 2);
+    }
+    flap_seen_t *set = f->seen[p->pos], *entry = NULL;
+    for (int i = 0; i < FLAP_SEEN_CHIPS && !entry; i++) {
+        if (set[i].count && !memcmp(set[i].chip, p->chip, FLAP_CHIP_LEN)) entry = &set[i];
+    }
+    if (!entry) {       // replaces the least frequent value, the oldest of those
+        entry = &set[0];
+        for (int i = 1; i < FLAP_SEEN_CHIPS; i++) {
+            if (set[i].count < entry->count || (set[i].count == entry->count && set[i].last < entry->last)) {
+                entry = &set[i];
+            }
+        }
+        memset(entry, 0, sizeof *entry);
+        memcpy(entry->chip, p->chip, FLAP_CHIP_LEN);
+    }
+    if (entry->count < UINT16_MAX) entry->count++;
+    entry->last = p->id;
+}
+
+// How many values of a position are configured chip numbers if `blank` means "no chip".
+static int key_score(const flap_t *f, unsigned pos, const uint8_t blank[FLAP_CHIP_LEN])
+{
+    int score = 0;
+    for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
+        const flap_seen_t *v = &f->seen[pos][i];
+        if (!v->count) continue;
+        uint8_t number[FLAP_CHIP_LEN];
+        for (int j = 0; j < FLAP_CHIP_LEN; j++) number[j] = v->chip[j] ^ blank[j];
+        if (slot_of_number(f, number)) score++;
+    }
+    return score;
+}
+
+// Whether bytes can be the number of a pet microchip: it starts with the code of the home
+// country, or of a manufacturer (900 to 998).
+static bool plausible_microchip(const flap_t *f, const uint8_t number[FLAP_CHIP_LEN])
+{
+    unsigned country = (unsigned)(number[5] << 2 | number[4] >> 6);
+    return number[5] && (country == f->cfg.home_country || (country >= 900 && country <= 998));
+}
+
+// Without configured numbers: how many other values would be microchip numbers if `blank`
+// meant "no chip". Zero unless this is convincing: two of them, or only one while the blank
+// value, which follows every passage, is clearly more frequent.
+static int discovery_score(const flap_t *f, unsigned pos, const flap_seen_t *blank)
+{
+    int matches = 0;
+    unsigned other = 0;
+    for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
+        const flap_seen_t *v = &f->seen[pos][i];
+        if (!v->count || v == blank || v->count > blank->count) continue;
+        uint8_t number[FLAP_CHIP_LEN];
+        for (int j = 0; j < FLAP_CHIP_LEN; j++) number[j] = v->chip[j] ^ blank->chip[j];
+        if (!plausible_microchip(f, number)) continue;
+        matches++;
+        other = v->count;
+    }
+    return matches >= 2 || (matches == 1 && blank->count >= other + 2) ? matches : 0;
+}
+
+static const flap_seen_t *discover_blank(const flap_t *f, unsigned pos)
+{
+    const flap_seen_t *best = NULL;
+    int best_score = 0;
+    for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
+        const flap_seen_t *v = &f->seen[pos][i];
+        int score = v->count ? discovery_score(f, pos, v) : 0;
+        if (score && (!best || score > best_score || (score == best_score && v->count > best->count))) {
+            best = v;
+            best_score = score;
+        }
+    }
+    return best;
+}
+
+// Without a chip the flap sends an empty number, so those bytes are the key of the
+// position. That value is recognised because it turns others into configured numbers.
+// Returns true if the key of the position has just changed.
+static bool learn_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos)
+{
+    const flap_seen_t *best = NULL;
+    int best_score = 0;
+    for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
+        const flap_seen_t *v = &f->seen[pos][i];
+        int score = v->count ? key_score(f, pos, v->chip) : 0;
+        if (!score) continue;
+        // "no chip" follows the passages: on a tie it is the most frequent value, or the latest
+        if (!best || score > best_score || (score == best_score &&
+            (v->count > best->count || (v->count == best->count && v->last > best->last)))) {
+            best = v;
+            best_score = score;
+        }
+    }
+    flap_chip_key_t *k = &f->st.chip_key;
+    bool same_session = !memcmp(k->hdr, hdr, 2);
+    bool known = same_session && (k->known & BIT_(pos));
+    if (!best) {
+        // no configured number appears: look for the value that makes the others look like chips
+        if (known || !(best = discover_blank(f, pos))) return false;
+    } else if (known) {
+        if (!memcmp(k->key[pos], best->chip, FLAP_CHIP_LEN)) return false;
+        // a key is only replaced by one explaining more, or as much with a more frequent value
+        int score = key_score(f, pos, k->key[pos]);
+        unsigned count = 0;
+        for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
+            if (!memcmp(f->seen[pos][i].chip, k->key[pos], FLAP_CHIP_LEN)) count = f->seen[pos][i].count;
+        }
+        if (best_score < score || (best_score == score && best->count <= count)) return false;
+    }
+    if (!same_session) {
+        k->known = 0;
+        memcpy(k->hdr, hdr, 2);
+    }
+    memcpy(k->key[pos], best->chip, FLAP_CHIP_LEN);
+    k->known |= BIT_(pos);
+    f->dirty = true;
+    flog(f, "Chip numbers of record %u can now be read", pos + 1u);
+    return true;
+}
+
+int flap_new_chips(const flap_t *f, uint8_t out[][FLAP_CHIP_LEN], int max)
+{
+    const flap_chip_key_t *k = &f->st.chip_key;
+    int count = 0;
+    if (memcmp(k->hdr, f->seen_hdr, 2)) return 0;
+    for (unsigned pos = 0; pos < FLAP_LONG_RECORDS; pos++) {
+        if (!(k->known & BIT_(pos))) continue;
+        for (int i = 0; i < FLAP_SEEN_CHIPS && count < max; i++) {
+            const flap_seen_t *v = &f->seen[pos][i];
+            if (!v->count) continue;
+            uint8_t number[FLAP_CHIP_LEN];
+            for (int j = 0; j < FLAP_CHIP_LEN; j++) number[j] = v->chip[j] ^ k->key[pos][j];
+            if (is_blank(number) || slot_of_number(f, number)) continue;
+            flap_passage_t as_received = { .pos = (uint8_t)pos };
+            memcpy(as_received.hdr, k->hdr, 2);
+            memcpy(as_received.chip, v->chip, FLAP_CHIP_LEN);
+            const flap_chip_t *named = find_chip(f, &as_received);
+            if (named && named->slot == FLAP_NOT_A_PET) continue;
+            bool listed = false;
+            for (int j = 0; j < count; j++) listed = listed || !memcmp(out[j], number, FLAP_CHIP_LEN);
+            if (!listed) memcpy(out[count++], number, FLAP_CHIP_LEN);
+        }
+    }
+    return count;
+}
+
+int flap_add_pet(flap_t *f, const uint8_t number[FLAP_CHIP_LEN], const char *name)
+{
+    if (is_blank(number) || !name[0]) return 0;
+    int slot = slot_of_number(f, number);
+    for (int i = 0; i < FLAP_MAX_PETS && !slot; i++) {
+        if (!(f->cfg.numbered & BIT_(i)) && f->cfg.pets[i][0] && str_ieq(f->cfg.pets[i], name)) slot = i + 1;
+    }
+    for (int i = 0; i < FLAP_MAX_PETS && !slot; i++) {
+        if (!(f->cfg.numbered & BIT_(i)) && !flap_pet_known(f, i + 1)) slot = i + 1;
+    }
+    if (!slot || !flap_rename_pet(f, slot, name)) return 0;
+    set_number(f, slot, number);
+    return slot;
+}
+
+// Moves the pet of a passage, once, if its chip and direction are known.
+static void apply_passage(flap_t *f, flap_passage_t *p, flap_time_t t)
+{
+    int slot = flap_passage_slot(f, p), dir = flap_passage_dir(f, p);
+    if (p->applied || !is_pet(slot) || dir < 0) return;
+    p->applied = true;
+    emit_pet(f, t, (flap_dir_t)dir, slot, "");
+}
+
+// The flap repeats a report until it is satisfied: a record counts once.
+static bool passage_seen(const flap_t *f, const uint8_t *hdr, unsigned pos, const uint8_t *stamp)
+{
+    for (int i = 0; i < FLAP_PASSAGES; i++) {
+        const flap_passage_t *p = &f->passages[i];
+        if (p->id && p->pos == pos && !memcmp(p->hdr, hdr, 2) && !memcmp(p->stamp, stamp, sizeof p->stamp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void handle_long_report(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
+{
+    size_t records = (n - LONG_HEADER - 1) / LONG_RECORD;
+    for (unsigned pos = 0; pos < records && pos < FLAP_LONG_RECORDS; pos++) {
+        const uint8_t *r = b + LONG_HEADER + LONG_RECORD * pos;
+        if (passage_seen(f, b + 2, pos, r + 3)) continue;
+        flap_passage_t *p = &f->passages[f->passage_id % FLAP_PASSAGES];
+        memset(p, 0, sizeof *p);
+        p->id = ++f->passage_id;
+        memcpy(p->hdr, b + 2, 2);
+        p->pos = (uint8_t)pos;
+        memcpy(p->stamp, r + 3, sizeof p->stamp);
+        memcpy(p->code, r + 17, sizeof p->code);
+        memcpy(p->chip, r + 19, FLAP_CHIP_LEN);
+        format_time(p->time, t);
+        note_chip(f, p);
+        if (learn_chip_key(f, p->hdr, pos)) {
+            // the passages received just before the key was found, oldest first
+            for (uint32_t age = FLAP_PASSAGES - 1; age > 0; age--) {
+                if (p->id <= age) continue;
+                flap_passage_t *q = &f->passages[(p->id - age - 1) % FLAP_PASSAGES];
+                if (q->pos == pos && !memcmp(q->hdr, p->hdr, 2)) apply_passage(f, q, t);
+            }
+        }
+        int slot = flap_passage_slot(f, p), dir = flap_passage_dir(f, p);
+        flog(f, "Passage %u (record %u): chip %02x%02x%02x%02x%02x%02x code %02x%02x, pet %d, %s",
+             (unsigned)p->id, pos + 1u, p->chip[0], p->chip[1], p->chip[2], p->chip[3], p->chip[4], p->chip[5],
+             p->code[0], p->code[1], slot, dir < 0 ? "no direction" : flap_dir_name(dir));
+        publish(f, FLAP_PUB_PASSAGE, slot);
+        apply_passage(f, p, t);
+    }
+}
+
 // ---- frame decoding ----
 
 static bool is_duplicate(flap_t *f, const uint8_t *p, size_t n, int64_t now_ms)
@@ -598,6 +1123,11 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
 {
     if (n < 12 || n > 127 || b[0] != 0x01) return;
     flap_session_t *s = learn_key(f, b, n, t);
+    if (is_long_report(n)) {
+        // learn_key made this session the active one; its byte 4 gives the length
+        if (b[4] == (uint8_t)((n - 2) ^ f->st.sessions[f->st.active].k[4])) handle_long_report(f, b, n, t);
+        return;
+    }
     if (!s || b[4] != (uint8_t)((n - 2) ^ s->k[4])) return;
     const uint8_t *k = s->k;
     unsigned reg = ((b[6] ^ k[6]) << 8) | (b[7] ^ k[7]);

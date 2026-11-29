@@ -1,5 +1,6 @@
 #include "bridge.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,8 @@
 
 static const char *TAG = "bridge";
 
-typedef enum { MSG_FRAME, MSG_TX, MSG_TX_ACK, MSG_REPUBLISH, MSG_SET_LOCK, MSG_FLIP, MSG_RENAME } msg_type_t;
+typedef enum { MSG_FRAME, MSG_TX, MSG_TX_ACK, MSG_REPUBLISH, MSG_SET_LOCK, MSG_FLIP, MSG_RENAME,
+               MSG_CHIP, MSG_PASSAGE_DIR, MSG_CALIB_RESET, MSG_ADD_PET, MSG_SET_LOCATION } msg_type_t;
 
 typedef struct {
     uint8_t type;
@@ -122,7 +124,7 @@ static cJSON *curfew_schedule_json(void)
     return o;
 }
 
-// Pet topics are numbered by chip slot, so that renaming a pet changes no identifier.
+// Pet topics are numbered by pet slot, so that renaming a pet changes no identifier.
 static void push_pet(int slot)
 {
     if (!flap_pet_known(&s_flap, slot)) return;
@@ -173,6 +175,44 @@ static void push_last_event(void)
     cJSON_AddStringToObject(a, "friendly_name", "Cat flap last event");
     cJSON_AddStringToObject(a, "icon", "mdi:door");
     publish_json("last_event/attrs", a, true);
+}
+
+cJSON *bridge_passage_json(const flap_t *f, const flap_passage_t *p)
+{
+    char chip[2 * FLAP_CHIP_LEN + 1], code[5];
+    for (int i = 0; i < FLAP_CHIP_LEN; i++) snprintf(chip + 2 * i, 3, "%02x", p->chip[i]);
+    snprintf(code, sizeof code, "%02x%02x", p->code[0], p->code[1]);
+    int slot = flap_passage_slot(f, p), dir = flap_passage_dir(f, p);
+    bool ignored = slot == FLAP_NOT_A_PET;
+    if (ignored) {
+        slot = 0;
+        dir = -1;
+    }
+    char name[FLAP_NAME_LEN] = "";
+    if (slot) flap_pet_name(f, slot, name, sizeof name);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "id", p->id);
+    add_opt_str(o, "time", p->time);
+    cJSON_AddNumberToObject(o, "record", p->pos + 1);
+    cJSON_AddStringToObject(o, "chip", chip);
+    cJSON_AddStringToObject(o, "code", code);
+    cJSON_AddNumberToObject(o, "slot", slot);
+    add_opt_str(o, "pet", name);
+    add_opt_str(o, "direction", dir < 0 ? NULL : flap_dir_name(dir));
+    cJSON_AddBoolToObject(o, "ignored", ignored);
+    uint8_t number[FLAP_CHIP_LEN];
+    char text[FLAP_CHIP_TEXT] = "";
+    static const uint8_t none[FLAP_CHIP_LEN];
+    if (flap_passage_number(f, p, number) && memcmp(number, none, sizeof none)) flap_format_chip(number, text);
+    add_opt_str(o, "chip_number", text);
+    return o;
+}
+
+// Every record, named or not; not retained, as it is an occurrence rather than a state.
+static void push_passage(void)
+{
+    const flap_passage_t *p = &s_flap.passages[(s_flap.passage_id - 1) % FLAP_PASSAGES];
+    publish_json("passage", bridge_passage_json(&s_flap, p), false);
 }
 
 static void push_lock(void)
@@ -301,17 +341,18 @@ static void publish_sensor(const char *object_id, const char *base, cJSON *o)
     publish_entity("sensor", object_id, o);
 }
 
-// The three entities of a pet: location sensor, manual flip button and name.
+// The entities of a pet: location sensor, manual flip button, name and location setting.
 static const struct { const char *component, *suffix; } PET_ENTITIES[] = {
-    { "sensor", "" }, { "button", "_flip" }, { "text", "_name" },
+    { "sensor", "" }, { "button", "_flip" }, { "text", "_name" }, { "select", "_location" },
 };
+#define PET_ENTITY_COUNT (sizeof PET_ENTITIES / sizeof PET_ENTITIES[0])
 
 static void announce_pet(int slot)
 {
     char name[FLAP_NAME_LEN], object_id[40], uid[48], eid[48], text[64];
     flap_pet_name(&s_flap, slot, name, sizeof name);
     s_announced |= 1u << (slot - 1);
-    for (int i = 0; i < 3; i++) {
+    for (size_t i = 0; i < PET_ENTITY_COUNT; i++) {
         const char *component = PET_ENTITIES[i].component, *suffix = PET_ENTITIES[i].suffix;
         snprintf(object_id, sizeof object_id, "sureflap_pet_%d%s", slot, suffix);
         snprintf(uid, sizeof uid, "sureflap_catflap_pet_%d%s", slot, suffix);
@@ -325,7 +366,7 @@ static void announce_pet(int slot)
             snprintf(text, sizeof text, "pet/%d/flip", slot);
             add_topic(button, "command_topic", text);
             publish_entity(component, object_id, button);
-        } else {
+        } else if (i == 2) {
             snprintf(text, sizeof text, "Pet %d name", slot);
             cJSON *field = entity(text, uid, eid, "mdi:rename");
             cJSON_AddStringToObject(field, "entity_category", "config");
@@ -335,6 +376,17 @@ static void announce_pet(int slot)
             snprintf(text, sizeof text, "pet/%d/name/set", slot);
             add_topic(field, "command_topic", text);
             publish_entity(component, object_id, field);
+        } else {
+            snprintf(text, sizeof text, "%s location", name);
+            cJSON *choice = entity(text, uid, eid, "mdi:home-map-marker");
+            cJSON *options = cJSON_AddArrayToObject(choice, "options");
+            cJSON_AddItemToArray(options, cJSON_CreateString(flap_location_name(FLAP_LOC_INSIDE)));
+            cJSON_AddItemToArray(options, cJSON_CreateString(flap_location_name(FLAP_LOC_OUTSIDE)));
+            snprintf(text, sizeof text, "pet/%d/state", slot);
+            add_topic(choice, "state_topic", text);
+            snprintf(text, sizeof text, "pet/%d/location/set", slot);
+            add_topic(choice, "command_topic", text);
+            publish_entity(component, object_id, choice);
         }
     }
 }
@@ -343,7 +395,7 @@ static void announce_pet(int slot)
 static void forget_pet(int slot)
 {
     s_announced &= ~(1u << (slot - 1));
-    for (int i = 0; i < 3; i++) {
+    for (size_t i = 0; i < PET_ENTITY_COUNT; i++) {
         char topic[TOPIC_LEN];
         snprintf(topic, sizeof topic, "%s/%s/sureflap_pet_%d%s/config", g_cfg.disc_prefix,
                  PET_ENTITIES[i].component, slot, PET_ENTITIES[i].suffix);
@@ -392,6 +444,7 @@ static void op_publish(void *ctx, flap_pub_t what, int slot)
     case FLAP_PUB_LOCK:    push_lock(); break;
     case FLAP_PUB_BATTERY: push_battery(); break;
     case FLAP_PUB_ALL:     push_all(); break;
+    case FLAP_PUB_PASSAGE: push_passage(); break;
     }
 }
 
@@ -457,6 +510,16 @@ static void rename_pet(int slot, const char *name)
     push_last_event();
 }
 
+// Keeps the pet names and chip numbers changed from the web page.
+static void save_pets(void)
+{
+    if (!s_flap.cfg_dirty) return;
+    s_flap.cfg_dirty = false;
+    flap_format_pets(&s_flap.cfg, g_cfg.pets, sizeof g_cfg.pets);
+    flap_format_chips(&s_flap.cfg, g_cfg.chips, sizeof g_cfg.chips);
+    cfg_save();
+}
+
 // ---- persistence ----
 
 static void save_state(void)
@@ -479,8 +542,11 @@ static bool load_state(flap_state_t *st)
 {
     nvs_handle_t h;
     if (nvs_open(STATE_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    memset(st, 0, sizeof *st);
     size_t len = sizeof *st;
-    bool ok = nvs_get_blob(h, STATE_KEY, st, &len) == ESP_OK && len == sizeof *st;
+    // a state saved before the chip key was added ends where it begins
+    bool ok = nvs_get_blob(h, STATE_KEY, st, &len) == ESP_OK &&
+              (len == sizeof *st || len == offsetof(flap_state_t, chip_key));
     nvs_close(h);
     return ok;
 }
@@ -505,6 +571,46 @@ void bridge_on_frame(const uint8_t *p, int n)
 void bridge_on_tx(bool acked)
 {
     post(acked ? MSG_TX_ACK : MSG_TX, NULL, 0);
+}
+
+// MSG_CHIP and MSG_PASSAGE_DIR: the passage id followed by one byte.
+static void post_passage(msg_type_t type, uint32_t passage, uint8_t value)
+{
+    uint8_t data[sizeof passage + 1];
+    memcpy(data, &passage, sizeof passage);
+    data[sizeof passage] = value;
+    post(type, data, sizeof data);
+}
+
+void bridge_assign_chip(uint32_t passage, int slot)
+{
+    post_passage(MSG_CHIP, passage, (uint8_t)slot);
+}
+
+void bridge_label_passage(uint32_t passage, bool going_out)
+{
+    post_passage(MSG_PASSAGE_DIR, passage, going_out ? FLAP_DIR_OUT : FLAP_DIR_IN);
+}
+
+void bridge_reset_calibration(void)
+{
+    post(MSG_CALIB_RESET, NULL, 0);
+}
+
+// MSG_ADD_PET: the chip number followed by the name.
+void bridge_add_pet(const uint8_t number[FLAP_CHIP_LEN], const char *name)
+{
+    uint8_t data[FLAP_CHIP_LEN + FLAP_NAME_LEN] = { 0 };
+    memcpy(data, number, FLAP_CHIP_LEN);
+    strlcpy((char *)data + FLAP_CHIP_LEN, name, FLAP_NAME_LEN);
+    post(MSG_ADD_PET, data, sizeof data);
+}
+
+// MSG_SET_LOCATION: the slot followed by the location.
+void bridge_set_pet_location(int slot, int location)
+{
+    const uint8_t data[2] = { (uint8_t)slot, (uint8_t)location };
+    post(MSG_SET_LOCATION, data, sizeof data);
 }
 
 static bool topic_is(const char *topic, int len, const char *prefix, const char *suffix)
@@ -541,7 +647,7 @@ static void on_mqtt_data(const esp_mqtt_event_handle_t e)
         }
         return;
     }
-    // <prefix>/pet/<slot>/flip and <prefix>/pet/<slot>/name/set
+    // <prefix>/pet/<slot>/flip, <prefix>/pet/<slot>/name/set and <prefix>/pet/<slot>/location/set
     char head[TOPIC_LEN];
     int h = snprintf(head, sizeof head, "%s/pet/", g_cfg.mqtt_prefix);
     if (e->topic_len <= h + 1 || memcmp(e->topic, head, h) != 0) return;
@@ -555,6 +661,10 @@ static void on_mqtt_data(const esp_mqtt_event_handle_t e)
     } else if (rest_len == 9 && !memcmp(rest, "/name/set", 9)) {
         memcpy(data + 1, payload, n);
         post(MSG_RENAME, data, 1 + (size_t)n);
+    } else if (rest_len == 13 && !memcmp(rest, "/location/set", 13)) {
+        ESP_LOGI(TAG, "MQTT pet/%d/location/set -> %s", slot, payload);
+        int location = flap_location_from_name(payload);
+        if (location >= 0) bridge_set_pet_location(slot, location);
     }
 }
 
@@ -573,6 +683,8 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(topic, sizeof topic, "%s/pet/+/flip", g_cfg.mqtt_prefix);
         esp_mqtt_client_subscribe(e->client, topic, 1);
         snprintf(topic, sizeof topic, "%s/pet/+/name/set", g_cfg.mqtt_prefix);
+        esp_mqtt_client_subscribe(e->client, topic, 1);
+        snprintf(topic, sizeof topic, "%s/pet/+/location/set", g_cfg.mqtt_prefix);
         esp_mqtt_client_subscribe(e->client, topic, 1);
         snprintf(topic, sizeof topic, "%s/status", g_cfg.disc_prefix);
         esp_mqtt_client_subscribe(e->client, topic, 1);
@@ -652,7 +764,8 @@ static void bridge_task(void *arg)
                 push_all();
                 break;
             case MSG_SET_LOCK:
-                flap_request_lock(&s_flap, m.data[0], now_ms());
+                if (hub_listening()) flap_refuse_lock(&s_flap, m.data[0], "the hub is in listening mode");
+                else flap_request_lock(&s_flap, m.data[0], now_ms());
                 break;
             case MSG_FLIP:
                 flap_flip_pet(&s_flap, m.data[0], flap_now());
@@ -662,6 +775,36 @@ static void bridge_task(void *arg)
                 memcpy(name, m.data + 1, m.len - 1);
                 name[m.len - 1] = '\0';
                 rename_pet(m.data[0], name);
+                break;
+            }
+            case MSG_CALIB_RESET:
+                flap_reset_calibration(&s_flap);
+                break;
+            case MSG_SET_LOCATION:
+                if (!flap_set_pet_location(&s_flap, m.data[0], m.data[1], flap_now()))
+                    ESP_LOGW(TAG, "location refused: unknown pet %d", m.data[0]);
+                break;
+            case MSG_ADD_PET: {
+                int slot = flap_add_pet(&s_flap, m.data, (const char *)m.data + FLAP_CHIP_LEN);
+                if (!slot) {
+                    ESP_LOGW(TAG, "new pet refused: invalid name or no free slot");
+                    break;
+                }
+                announce_pet(slot);
+                push_pet(slot);
+                push_last_event();
+                break;
+            }
+            case MSG_CHIP:
+            case MSG_PASSAGE_DIR: {
+                uint32_t passage;
+                memcpy(&passage, m.data, sizeof passage);
+                uint8_t value = m.data[sizeof passage];
+                if (m.type == MSG_PASSAGE_DIR) {
+                    flap_label_passage(&s_flap, passage, (flap_dir_t)value);
+                } else if (flap_assign_chip(&s_flap, passage, value) && value && value <= FLAP_MAX_PETS) {
+                    push_pet(value);        // announces a pet seen for the first time
+                }
                 break;
             }
             }
@@ -674,6 +817,7 @@ static void bridge_task(void *arg)
             had_time = time_ok;
             push_all();
         }
+        save_pets();
         save_state();
         xSemaphoreGive(s_lock);
     }
@@ -688,7 +832,9 @@ void bridge_start(void)
 
     static flap_cfg_t cfg;
     cfg.toggle_on_in = g_cfg.toggle_on_in;
+    cfg.home_country = flap_country_number(g_cfg.country);
     if (!flap_parse_pets(g_cfg.pets, cfg.pets)) ESP_LOGW(TAG, "invalid pet list '%s'", g_cfg.pets);
+    if (!flap_parse_chips(g_cfg.chips, &cfg)) ESP_LOGW(TAG, "invalid chip list '%s'", g_cfg.chips);
     uint16_t minutes;
     cfg.fallback_lock_min = flap_parse_hhmm(g_cfg.cf_lock, &minutes) ? minutes : 18 * 60 + 30;
     cfg.fallback_unlock_min = flap_parse_hhmm(g_cfg.cf_unlock, &minutes) ? minutes : 6 * 60;

@@ -9,6 +9,7 @@ typedef enum {
     LED_NO_WIFI,      // red, blinking
     LED_SEARCHING,    // Wi-Fi up, no recent check-in of the flap: orange, blinking
     LED_FLAP,         // the flap checks in: green
+    LED_LISTENING,    // listening mode, nothing is sent: blue
 } led_state_t;
 
 // Shows what state() returns, asked twice a second.

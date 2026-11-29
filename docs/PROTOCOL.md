@@ -34,12 +34,13 @@ The beacon and association replies below follow captures of one official hub wit
 
 * The official hub answered check-ins with a counter of its own (4 bytes for `0x09`) and ended its data acknowledgement with `0xff`. Copying this made the flap repeat the same report forever.
 * Right after the flap rejoined it, the official hub sent an 18-byte message starting with `0x0e`, which this firmware does not send.
+* The flap used for these captures was not seen sending the 24-byte movement report that completes the key, only [long reports](#long-reports) of 38, 69 and 83 bytes. The 83-byte one is not decoded.
 
----
+<a id="frames"></a>
 
 ## 2. Application Frame Format & Per-Session XOR Obfuscation
 
-Application payloads start with `0x01`:
+Application payloads start with `0x01`. This section and the register map describe the frames reading and writing one register; [long reports](#long-reports) come after.
 
 ```
 Byte:   0    1     2    3     4      5      6      7      8      9     10..(L-2)   L-1
@@ -106,3 +107,33 @@ Whenever a flap pairs or rotates `H0 H1`, the keystream bytes `k[4..11]` needed 
 | `1024` | `0x0400` | 13 | R | Movement trigger (24-byte frame with `HH`, `MM`, direction nibble `1`=in, `2`=out) |
 
 > **Tip:** Writing individual 1-byte registers (`520`, `521`, `522`, `523`, `519`) only requires keystream bytes `k[4..11]` and `chk12` — and after each write, the flap echoes back the full 6-byte `reg 519` block so you can verify every byte live.
+
+---
+
+<a id="long-reports"></a>
+
+## 4. Long reports
+
+Observed with one flap over one evening: treat the layout as a working hypothesis. Offsets are those of the application payload (byte 0 = `0x01`).
+
+A report of `7 + 31 × N` bytes (38, 69...) is a 6-byte header, `N` records of 31 bytes and a checksum. Byte 4 is the length (`L - 2`) XORed with `k[4]`, and the XOR of `raw[4..L-1]` is constant for a given length, as for the other reports. Offsets within a record, the first one starting at byte 6:
+
+| Offsets | Content |
+|---|---|
+| 3..4 | event counter, consecutive |
+| 5..8 | time of the flap, packed: `year-2000` (6 bits), month (4), day (5), hour (5), minute (6), second (6), little endian |
+| 17..18 | direction: the values of a pet going out and coming in differ by the lowest bit of both bytes |
+| 19..24 | chip number, see below |
+
+The records are encrypted with the session keystream, so the same chip or direction has different bytes in the first and in the second record, and after a new pairing. The time of the record is not used (the hub keeps the reception time).
+
+**Chip number.** A record without a chip follows most passages, and its chip bytes are all zero before encryption: as received, they are the key of that position. XORed with it, the chip bytes of a pet give its number:
+
+* a microchip number of 15 digits (3 digit country code, 12 digit number) is the 48-bit value `country × 2^38 + number`, little endian. For example `004000000000001` is `01 00 00 00 00 01`;
+* the tag seen with another type is 5 bytes, written as 10 hexadecimal digits, followed by a zero.
+
+This was checked against the numbers of two cats and of one tag. The hub finds the key by itself: it looks for the received value which, taken as "no chip", turns others into configured numbers. Without them, it needs two others becoming microchip numbers of the home country or of a manufacturer (codes 900 to 998), none more frequent than that value, or a single one much less frequent. A wrong value could otherwise produce numbers that look valid.
+
+**Direction.** The hub does not decrypt it: the user tells for one passage per record position whether the pet went out or came in, on the status page.
+
+Limits seen so far: a pet looking through the flap can give the same bytes as a pet going out; a chip moved by hand does not always behave like a pet.

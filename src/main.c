@@ -35,6 +35,7 @@
 #include "debug_log.h"
 #include "hub.h"
 #include "hub_config.h"
+#include "listen.h"
 #include "ota.h"
 #include "status_led.h"
 #include "web_ui.h"
@@ -66,6 +67,10 @@ static uint8_t prev_disc[2];
 
 static uint8_t hub_mac[8] = { 0x80, 0x1f, 0x12, 0xff, 0xfe, 0x00, 0x01, 0x02 };
 static volatile bool r154_started;
+// Listening mode: the flap talks to another hub. Nothing is sent, not even the radio
+// acknowledgements (promiscuous mode), and the frames of both are logged like our own.
+static volatile bool listening;
+static listen_t heard;
 
 static volatile bool dev_online;
 static volatile int64_t last_beacon_us;
@@ -135,7 +140,8 @@ static void start_154(void)
     // Wi-Fi and 802.15.4 share the only radio: without arbitration, Wi-Fi misses most packets
     ESP_ERROR_CHECK(esp_coex_wifi_i154_enable());
     ESP_ERROR_CHECK(esp_ieee802154_enable());
-    ESP_ERROR_CHECK(esp_ieee802154_set_promiscuous(false));
+    // set before the first reception: a listening hub must not even acknowledge a frame
+    ESP_ERROR_CHECK(esp_ieee802154_set_promiscuous(listening));
     ESP_ERROR_CHECK(esp_ieee802154_set_panid(HUB_PAN));
     ESP_ERROR_CHECK(esp_ieee802154_set_extended_address(hub_mac));
     ESP_ERROR_CHECK(esp_ieee802154_set_coordinator(true));
@@ -148,6 +154,31 @@ static void start_154(void)
     char t[48];
     snprintf(t, sizeof t, "802.15.4 on ch %u PAN 0x%04x", HUB_CHANNEL, HUB_PAN);
     hub_log_str("started ", t);
+    if (listening) hub_log_str("listen ", "on: nothing is sent");
+}
+
+bool hub_listening(void)
+{
+    return listening;
+}
+
+void hub_set_listening(bool on)
+{
+    if (on == listening) return;
+    if (on) memset(&heard, 0, sizeof heard);
+    listening = on;         // first: nothing may be sent from now on
+    taskENTER_CRITICAL(&cmd_mux);
+    cmd_retries = 0;
+    cmd_waiting_ack = false;
+    taskEXIT_CRITICAL(&cmd_mux);
+    dev_online = false;     // the flap may have joined the other hub meanwhile
+    if (r154_started) {     // otherwise start_154 applies it
+        esp_ieee802154_set_promiscuous(on);
+        esp_ieee802154_receive();
+    }
+    g_cfg.listen = on;      // kept across restarts
+    cfg_save();
+    hub_log_str("listen ", on ? "on: nothing is sent" : "off: answering the flap");
 }
 
 void hub_get_radio(hub_radio_t *out)
@@ -263,7 +294,7 @@ static bool queue_writereg1(uint16_t reg, uint8_t val)
 {
     uint8_t pkt[12];
     taskENTER_CRITICAL(&cmd_mux);
-    if (!sess_valid) {
+    if (!sess_valid || listening) {
         taskEXIT_CRITICAL(&cmd_mux);
         return false;
     }
@@ -305,6 +336,7 @@ bool hub_queue_write(uint16_t reg, uint8_t value)
 
 static void hub_tx(uint8_t type, bool ack, const uint8_t *dst, const uint8_t *pl, int n)
 {
+    if (listening) return;
     static uint8_t txb[4][128];
     static unsigned txi;
     uint8_t *f = txb[txi++ & 3];
@@ -441,6 +473,24 @@ static void hub_handle(const rxf_t *r)
     }
 }
 
+// A frame heard in listening mode: logged like those of this hub, and the reports of the
+// flap are decoded as usual.
+static void listen_frame(const rxf_t *r)
+{
+    int len = r->len - 2;    // strip FCS
+    if (len < 3) return;
+    listen_frame_t f = listen_parse(&heard, r->d, (size_t)len, HUB_PAN);
+    if (f.from == LISTEN_IGNORED) return;
+    last_rssi = r->rssi;
+    // the address to set as "Hub radio address" to take the flap over from that hub
+    if (f.new_hub) hub_log("listen-hub ", heard.hub, 8);
+    hub_log(f.tag, f.payload, (int)f.len);
+    if (f.report) {
+        check_session(f.payload, (int)f.len);
+        bridge_on_frame(f.payload, (int)f.len);
+    }
+}
+
 static volatile uint32_t hb;    // rounds of the frame task, watched by wd_task
 
 static void frame_task(void *a)
@@ -451,7 +501,8 @@ static void frame_task(void *a)
         hb++;
         if (xQueueReceive(q, &f, pdMS_TO_TICKS(10000)) != pdTRUE) continue;
         crumb[0] = 2;
-        hub_handle(&f);
+        if (listening) listen_frame(&f);
+        else hub_handle(&f);
         crumb[0] = 3;
     }
 }
@@ -460,6 +511,7 @@ static void frame_task(void *a)
 static led_state_t link_state(void)
 {
     if (!wifi_up) return LED_NO_WIFI;
+    if (listening) return LED_LISTENING;
     int64_t last = last_beacon_us;
     return last && esp_timer_get_time() - last < 20000000 ? LED_FLAP : LED_SEARCHING;
 }
@@ -521,6 +573,7 @@ void app_main(void)
 
     cfg_load();
     memcpy(hub_mac, g_cfg.hub_mac, 8);
+    listening = g_cfg.listen;
     if (!cfg_is_ready()) {
         web_setup_portal(0);
     }

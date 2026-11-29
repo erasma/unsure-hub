@@ -21,6 +21,9 @@ jobs:
           gcc -std=gnu11 -Wall -Wextra -Werror -I src \
             src/flap.c test/test_flap.c -lm -o /tmp/test_flap
           /tmp/test_flap
+          gcc -std=gnu11 -Wall -Wextra -Werror -I src \
+            src/listen.c test/test_listen.c -o /tmp/test_listen
+          /tmp/test_listen
 
   build-firmware:
     runs-on: ubuntu-latest

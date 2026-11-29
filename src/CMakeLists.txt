@@ -1,5 +1,6 @@
 idf_component_register(
     SRCS "main.c" "hub_config.c" "flap.c" "bridge.c" "web_ui.c" "ota.c" "captive_dns.c" "debug_log.c" "status_led.c"
+         "listen.c"
     INCLUDE_DIRS "."
     # web pages; also listed in platformio.ini (board_build.embed_txtfiles)
     EMBED_TXTFILES "../data/index.html" "../data/config.html" "../data/message.html"

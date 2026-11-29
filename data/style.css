@@ -203,6 +203,85 @@ summary {
     overflow-wrap: anywhere
 }
 
+.new-chip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px
+}
+
+.new-chip input {
+    padding: 7px;
+    border: 1px solid var(--line);
+    border-radius: 9px
+}
+
+table.pets {
+    width: 100%;
+    border-collapse: collapse
+}
+
+table.pets th {
+    text-align: left;
+    padding: 2px 4px
+}
+
+table.pets td {
+    padding: 3px 4px
+}
+
+table.pets input {
+    width: 100%;
+    padding: 9px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    font-size: .95rem
+}
+
+.passage {
+    border-top: 1px solid var(--line);
+    padding: 8px 0
+}
+
+.passage p {
+    margin: 0
+}
+
+.passage form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px
+}
+
+.passage select {
+    padding: 7px;
+    border: 1px solid var(--line);
+    border-radius: 9px
+}
+
+.passage.ignored {
+    opacity: .55
+}
+
+.calibration {
+    font-size: .85rem;
+    margin: 6px 0 10px
+}
+
+.btn:disabled {
+    opacity: .4;
+    cursor: default
+}
+
+.btn-small {
+    margin: 0;
+    padding: 7px 11px;
+    font-size: .85rem
+}
+
 [hidden] {
     display: none !important
 }

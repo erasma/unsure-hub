@@ -32,11 +32,39 @@
         </div>
         <div class="section-title"><h3>Pets</h3></div>
         <div id="pets" class="info-grid"></div>
+        <div id="new-chips"></div>
+    </section>
+    <section class="card">
+        <div class="section-title"><h3>Passages</h3></div>
+        <p class="muted">Latest records of the flap, newest first. First name the chip of a pet you saw going
+            through; then, on one of its lines, tell whether it went out or came in. Both apply to the following
+            passages. Mark the values that belong to no pet as such, or leave them alone.</p>
+        <div id="passages">Nothing since the hub started</div>
+        <div class="section-title"><h3>Calibration</h3></div>
+        <div id="calibration" class="calibration muted">-</div>
+        <form method="POST" action="/passage" id="reset-calibration">
+            <button type="submit" class="btn btn-light btn-small" name="action" value="reset">Reset the calibration</button>
+        </form>
+    </section>
+    <section class="card">
+        <div class="section-title"><h3>Listening mode</h3></div>
+        <p class="muted">To follow the exchanges of the flap with another hub: this one sends nothing and logs the
+            frames of both in the debug log, as its own (<code>tx…</code> for those the other hub sends). Start
+            listening before plugging the other hub in, and unplug that hub before stopping. Kept across
+            restarts.</p>
+        <form method="POST" action="/listen" id="listen">
+            <p><strong>State :</strong> <span id="listen-state">-</span></p>
+            <button type="submit" class="btn btn-light btn-small" name="action" value="on" id="listen-button"
+                    disabled>Start listening</button>
+        </form>
     </section>
     <section class="card">
         <details id="debug">
             <summary>Debug log</summary>
             <p id="radio" class="muted">Loading…</p>
+            <p><button type="button" class="btn btn-light btn-small" id="save-log">Save the log</button>
+                <button type="button" class="btn btn-light btn-small" id="clear-log">Clear the log</button>
+                <span class="muted">All the lines received since this page was opened or the log cleared.</span></p>
             <pre id="log" class="log"></pre>
         </details>
     </section>

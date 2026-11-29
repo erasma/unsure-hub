@@ -11,6 +11,22 @@
     <section class="card form">
         <h1>Unsure Hub setup</h1>
         <p class="muted">Configure Wi-Fi, MQTT and the cat flap. A password left blank keeps its current value, but the Wi-Fi one is dropped when the SSID changes, and the MQTT one without a user.</p>
+        <form method="POST" action="/location" {{POS_HIDDEN}}>
+            <div class="section-title"><h3>Pet positions</h3></div>
+            <p class="muted">Correct the position of a pet which did not use the flap. A button applies at once, without
+                restarting the hub; changes not yet saved below are lost.</p>
+            <table class="pets">
+                <tr><th>Name</th><th>Position</th><th>Set to</th></tr>
+                <tr {{H1}}><td>{{N1}}</td><td>{{L1}}</td><td><button class="btn btn-light btn-small" name="inside" value="1">Inside</button> <button class="btn btn-light btn-small" name="outside" value="1">Outside</button></td></tr>
+                <tr {{H2}}><td>{{N2}}</td><td>{{L2}}</td><td><button class="btn btn-light btn-small" name="inside" value="2">Inside</button> <button class="btn btn-light btn-small" name="outside" value="2">Outside</button></td></tr>
+                <tr {{H3}}><td>{{N3}}</td><td>{{L3}}</td><td><button class="btn btn-light btn-small" name="inside" value="3">Inside</button> <button class="btn btn-light btn-small" name="outside" value="3">Outside</button></td></tr>
+                <tr {{H4}}><td>{{N4}}</td><td>{{L4}}</td><td><button class="btn btn-light btn-small" name="inside" value="4">Inside</button> <button class="btn btn-light btn-small" name="outside" value="4">Outside</button></td></tr>
+                <tr {{H5}}><td>{{N5}}</td><td>{{L5}}</td><td><button class="btn btn-light btn-small" name="inside" value="5">Inside</button> <button class="btn btn-light btn-small" name="outside" value="5">Outside</button></td></tr>
+                <tr {{H6}}><td>{{N6}}</td><td>{{L6}}</td><td><button class="btn btn-light btn-small" name="inside" value="6">Inside</button> <button class="btn btn-light btn-small" name="outside" value="6">Outside</button></td></tr>
+                <tr {{H7}}><td>{{N7}}</td><td>{{L7}}</td><td><button class="btn btn-light btn-small" name="inside" value="7">Inside</button> <button class="btn btn-light btn-small" name="outside" value="7">Outside</button></td></tr>
+                <tr {{H8}}><td>{{N8}}</td><td>{{L8}}</td><td><button class="btn btn-light btn-small" name="inside" value="8">Inside</button> <button class="btn btn-light btn-small" name="outside" value="8">Outside</button></td></tr>
+            </table>
+        </form>
         <form method="POST" action="/config">
             <div class="section-title"><h3>Wi-Fi</h3></div>
             <div class="field"><label>SSID (5 GHz network)</label><input name="w5s" maxlength="32" value="{{W5S}}" required></div>
@@ -25,8 +41,22 @@
             <div class="field"><label>Topic prefix</label><input name="mqpre" maxlength="32" value="{{MQPRE}}"></div>
             <div class="field"><label>Discovery prefix</label><input name="mqdis" maxlength="32" value="{{MQDIS}}"></div>
 
+            <div class="section-title"><h3>Pets</h3></div>
+            <p class="muted">One row per pet. The chip number (15 digits, or 10 hexadecimal for other tags) is only
+                needed by flaps sending long reports; the chips they report can be added from the status page.</p>
+            <table class="pets">
+                <tr><th>#</th><th>Name</th><th>Chip number</th></tr>
+                <tr><td>1</td><td><input name="p1" maxlength="31" value="{{P1}}"></td><td><input name="c1" maxlength="19" value="{{C1}}"></td></tr>
+                <tr><td>2</td><td><input name="p2" maxlength="31" value="{{P2}}"></td><td><input name="c2" maxlength="19" value="{{C2}}"></td></tr>
+                <tr><td>3</td><td><input name="p3" maxlength="31" value="{{P3}}"></td><td><input name="c3" maxlength="19" value="{{C3}}"></td></tr>
+                <tr><td>4</td><td><input name="p4" maxlength="31" value="{{P4}}"></td><td><input name="c4" maxlength="19" value="{{C4}}"></td></tr>
+                <tr><td>5</td><td><input name="p5" maxlength="31" value="{{P5}}"></td><td><input name="c5" maxlength="19" value="{{C5}}"></td></tr>
+                <tr><td>6</td><td><input name="p6" maxlength="31" value="{{P6}}"></td><td><input name="c6" maxlength="19" value="{{C6}}"></td></tr>
+                <tr><td>7</td><td><input name="p7" maxlength="31" value="{{P7}}"></td><td><input name="c7" maxlength="19" value="{{C7}}"></td></tr>
+                <tr><td>8</td><td><input name="p8" maxlength="31" value="{{P8}}"></td><td><input name="c8" maxlength="19" value="{{C8}}"></td></tr>
+            </table>
+
             <div class="section-title"><h3>Cat flap</h3></div>
-            <div class="field"><label>Pets by chip slot, e.g. 1:Luna,2:Milo</label><input name="pets" maxlength="271" value="{{PETS}}"></div>
             <div class="field"><label class="check"><input type="checkbox" name="toggle" value="1" {{TOGGLE_CHECKED}}>Toggle inside / outside on every entry frame (units that report exits as entries)</label></div>
             <div class="field"><label>Curfew fallback: lock time</label><input type="time" name="cflk" value="{{CFLK}}" required></div>
             <div class="field"><label>Curfew fallback: unlock time</label><input type="time" name="cfun" value="{{CFUN}}" required></div>

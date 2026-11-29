@@ -23,6 +23,7 @@ typedef struct {
     char disc_prefix[33];
     // Flap
     char pets[272];             // "1:Luna,2:Milo"
+    char chips[200];            // chip numbers by slot, "1:250268500000001"
     bool toggle_on_in;
     char cf_lock[6];            // curfew fallback, "HH:MM"
     char cf_unlock[6];
@@ -31,6 +32,8 @@ typedef struct {
     char ntp[65];
     // OTA uploads and web interface (user "admin")
     char ota_pass[65];
+    // Listening mode (status page): the flap talks to another hub, nothing is sent
+    bool listen;
 } hub_cfg_t;
 
 extern hub_cfg_t g_cfg;

@@ -13,7 +13,7 @@ static const uint8_t HDR[2] = { 0xa1, 0xb2 };
 static uint8_t key(int i) { return (uint8_t)(0x37 + i * 13); }
 
 static struct {
-    int publishes, pet_publishes, events, keys, locks, failures, writes, revoked;
+    int publishes, pet_publishes, events, passages, keys, locks, failures, writes, revoked;
     int last_lock, last_reg, last_val;
     bool lock_ok, write_ok;
     uint8_t k4_11[8], chk12;
@@ -26,6 +26,7 @@ static void on_publish(void *ctx, flap_pub_t what, int slot)
     spy.publishes++;
     if (what == FLAP_PUB_PET) spy.pet_publishes++;
     if (what == FLAP_PUB_EVENT) spy.events++;
+    if (what == FLAP_PUB_PASSAGE) spy.passages++;
 }
 static bool on_lock(void *ctx, int mode) { (void)ctx; spy.locks++; spy.last_lock = mode; return spy.lock_ok; }
 static void on_key(void *ctx, const uint8_t hdr[2], const uint8_t k[8], uint8_t chk)
@@ -310,6 +311,11 @@ static void test_command_status_failures(void)
     spy.lock_ok = false;
     flap_request_lock(&f, FLAP_LOCK_CURFEW, 4000000);
     CHECK(f.pending_target < 0 && spy.failures == 3);
+
+    flap_refuse_lock(&f, FLAP_LOCK_KEEP_OUT, "listening");
+    CHECK(!strcmp(f.cmd_status, "failed: listening") && spy.failures == 4 && spy.locks == 4);    // not sent
+    flap_refuse_lock(&f, 9, "listening");
+    CHECK(spy.failures == 4);
 }
 
 static void test_lock_refused_without_verified_key(void)
@@ -403,6 +409,29 @@ static void test_flip(void)
     flap_flip_pet(&f, 0, at(1, 2, 5));
     flap_flip_pet(&f, 9, at(1, 2, 5));
     CHECK(spy.pet_publishes == 2);
+}
+
+static void test_set_pet_location(void)
+{
+    flap_t f = make(true, false);
+    // a configured pet whose location is still unknown
+    CHECK(flap_set_pet_location(&f, 1, FLAP_LOC_OUTSIDE, at(1, 2, 3)));
+    CHECK(f.st.location[0] == FLAP_LOC_OUTSIDE && !strcmp(f.st.since[0], "01:02:03") && f.dirty);
+    // the same location again is published, but keeps its time
+    CHECK(flap_set_pet_location(&f, 1, FLAP_LOC_OUTSIDE, at(1, 2, 4)));
+    CHECK(!strcmp(f.st.since[0], "01:02:03") && spy.pet_publishes == 2);
+    CHECK(flap_set_pet_location(&f, 1, FLAP_LOC_INSIDE, at(1, 2, 5)));
+    CHECK(f.st.location[0] == FLAP_LOC_INSIDE && !strcmp(f.st.since[0], "01:02:05"));
+    // unknown pets and locations are refused
+    CHECK(!flap_set_pet_location(&f, 0, FLAP_LOC_INSIDE, at(1, 2, 6)));
+    CHECK(!flap_set_pet_location(&f, 9, FLAP_LOC_INSIDE, at(1, 2, 6)));
+    CHECK(!flap_set_pet_location(&f, 3, FLAP_LOC_INSIDE, at(1, 2, 6)));
+    CHECK(!flap_set_pet_location(&f, 1, FLAP_LOC_UNKNOWN, at(1, 2, 6)));
+    CHECK(f.st.location[0] == FLAP_LOC_INSIDE && f.st.location[2] == FLAP_LOC_UNKNOWN && spy.pet_publishes == 3);
+
+    CHECK(flap_location_from_name("inside") == FLAP_LOC_INSIDE);
+    CHECK(flap_location_from_name("Outside") == FLAP_LOC_OUTSIDE);
+    CHECK(flap_location_from_name("unknown") == -1 && flap_location_from_name("") == -1);
 }
 
 static void test_names_and_parsing(void)
@@ -623,6 +652,414 @@ static void test_rename_and_unnamed_pets(void)
     CHECK(!f.cfg.pets[3][0]);
 }
 
+// One record of a long report: a pet at the flap. `event` makes the record unique.
+typedef struct { int event, chip, out0, out1; } record_t;
+
+// chips given by their number instead of a repeated byte
+enum { BLANK = 0x100, LUNA, MILO, STRANGER, FELIX, MAKER };
+#define NUMBERS "1:250.268500000001, 2:0a1b2c3d4e"
+
+static const uint8_t STRANGER_NUMBER[FLAP_CHIP_LEN] = { 9, 8, 7, 6, 5, 0 };
+static bool other_session;      // reports of a session with another header and key
+
+static void put_chip(uint8_t *to, int chip)
+{
+    flap_cfg_t cfg;
+    CHECK(flap_parse_chips(NUMBERS, &cfg));
+    if (chip < BLANK) memset(to, chip, FLAP_CHIP_LEN);
+    else if (chip == BLANK) memset(to, 0, FLAP_CHIP_LEN);
+    else if (chip == STRANGER) memcpy(to, STRANGER_NUMBER, FLAP_CHIP_LEN);
+    else if (chip == FELIX) CHECK(flap_parse_chip("250269500000002", to));
+    else if (chip == MAKER) CHECK(flap_parse_chip("985000000000003", to));
+    else memcpy(to, cfg.numbers[chip - LUNA], FLAP_CHIP_LEN);
+}
+
+static void send_long(flap_t *f, const record_t *records, int count, flap_time_t t, int64_t ms)
+{
+    uint8_t b[127];
+    int n = 7 + 31 * count;
+    frame(b, n, 0, 0);
+    for (int i = 0; i < count; i++) {
+        uint8_t *r = b + 6 + 31 * i;
+        r[3] = (uint8_t)records[i].event;
+        r[17] = (uint8_t)records[i].out0;
+        r[18] = (uint8_t)records[i].out1;
+        put_chip(r + 19, records[i].chip);
+    }
+    encrypt(b, n);
+    if (other_session) {
+        b[2] ^= 0xff;
+        for (int i = 4; i < n; i++) b[i] ^= (uint8_t)(0x5a + i);
+    }
+    flap_handle_frame(f, b, n, t, ms);
+}
+
+static const flap_passage_t *newest(const flap_t *f)
+{
+    return &f->passages[(f->passage_id - 1) % FLAP_PASSAGES];
+}
+
+static void test_long_report_needs_names_and_direction(void)
+{
+    flap_t f = make(false, false);
+    const record_t out = { 1, 0x11, 0x60, 0x40 };
+    send_long(&f, &out, 1, at(18, 0, 0), 0);
+    CHECK(f.passage_id == 1 && f.st.active >= 0 && spy.events == 0);
+    CHECK(spy.passages == 1);       // published even before it is named
+    CHECK(flap_passage_slot(&f, newest(&f)) == 0 && flap_passage_dir(&f, newest(&f)) == -1);
+    CHECK(!strcmp(newest(&f)->time, "18:00:00"));
+
+    CHECK(flap_assign_chip(&f, 1, 2) && flap_label_passage(&f, 1, FLAP_DIR_OUT));
+    CHECK(f.dirty && flap_passage_slot(&f, newest(&f)) == 2 && flap_passage_dir(&f, newest(&f)) == FLAP_DIR_OUT);
+    CHECK(spy.events == 0 && f.st.location[1] == FLAP_LOC_UNKNOWN);    // only the next ones
+
+    const record_t again = { 2, 0x11, 0x60, 0x40 };
+    send_long(&f, &again, 1, at(18, 5, 0), 100);
+    CHECK(spy.events == 1 && f.st.location[1] == FLAP_LOC_OUTSIDE);
+    CHECK(f.st.last_event.slot == 2 && f.st.last_event.dir == FLAP_DIR_OUT);
+
+    const record_t in = { 3, 0x11, 0x61, 0x41 };    // lowest bit of both bytes flipped
+    send_long(&f, &in, 1, at(18, 6, 0), 200);
+    CHECK(spy.events == 2 && f.st.location[1] == FLAP_LOC_INSIDE);
+
+    // another code, or another chip, moves nobody
+    const record_t other = { 4, 0x11, 0x62, 0x40 }, stranger = { 5, 0x22, 0x60, 0x40 };
+    send_long(&f, &other, 1, at(18, 7, 0), 300);
+    send_long(&f, &stranger, 1, at(18, 8, 0), 400);
+    CHECK(spy.events == 2 && f.st.location[1] == FLAP_LOC_INSIDE && f.passage_id == 5);
+    CHECK(spy.passages == 5);
+}
+
+static void test_long_report_labelled_when_coming_in(void)
+{
+    flap_t f = make(false, false);
+    const record_t in = { 1, 0x11, 0x61, 0x41 }, out = { 2, 0x11, 0x60, 0x40 };
+    send_long(&f, &in, 1, at(9, 0, 0), 0);
+    CHECK(!flap_label_passage(&f, 1, FLAP_DIR_IN));    // an unnamed record cannot calibrate
+    CHECK(flap_assign_chip(&f, 1, 1) && flap_label_passage(&f, 1, FLAP_DIR_IN));
+    send_long(&f, &out, 1, at(9, 1, 0), 100);
+    CHECK(spy.events == 1 && f.st.location[0] == FLAP_LOC_OUTSIDE);
+}
+
+static void test_long_report_repeats_and_second_record(void)
+{
+    flap_t f = make(false, false);
+    const record_t two[] = { { 1, 0x11, 0x60, 0x40 }, { 2, 0x33, 0x17, 0x77 } };
+    send_long(&f, two, 2, at(12, 0, 0), 0);
+    send_long(&f, two, 2, at(12, 0, 5), 5000);      // the flap repeats the report
+    send_long(&f, two, 2, at(12, 1, 0), 60000);
+    CHECK(f.passage_id == 2 && spy.passages == 2);
+    // each position has its own chip bytes and direction bytes
+    CHECK(flap_assign_chip(&f, 2, 3) && flap_label_passage(&f, 2, FLAP_DIR_OUT));
+    CHECK(flap_passage_slot(&f, newest(&f)) == 3 && flap_passage_dir(&f, newest(&f)) == FLAP_DIR_OUT);
+    const flap_passage_t *first = &f.passages[0];
+    CHECK(flap_passage_slot(&f, first) == 0 && flap_passage_dir(&f, first) == -1);
+
+    const record_t back[] = { { 3, 0x11, 0x60, 0x40 }, { 4, 0x33, 0x16, 0x76 } };
+    send_long(&f, back, 2, at(12, 5, 0), 300000);
+    CHECK(spy.events == 1 && f.st.location[2] == FLAP_LOC_INSIDE);
+
+    // slot 0 forgets a chip
+    CHECK(flap_assign_chip(&f, 4, 0) && flap_passage_slot(&f, newest(&f)) == 0);
+    CHECK(!flap_assign_chip(&f, 4, FLAP_NOT_A_PET + 1) && !flap_assign_chip(&f, 99, 1) && !flap_assign_chip(&f, 0, 1));
+    CHECK(!flap_label_passage(&f, 4, FLAP_DIR_LOOKED_IN) && !flap_label_passage(&f, 99, FLAP_DIR_IN));
+}
+
+static void test_values_of_no_pet_are_ignored_and_reset(void)
+{
+    flap_t f = make(false, false);
+    const record_t pet = { 1, 0x11, 0x60, 0x40 }, door = { 2, 0x22, 0x62, 0x42 };
+    send_long(&f, &pet, 1, at(8, 0, 0), 0);
+    send_long(&f, &door, 1, at(8, 0, 2), 2000);
+    CHECK(flap_assign_chip(&f, 1, 1) && flap_label_passage(&f, 1, FLAP_DIR_OUT));
+    const uint8_t out = f.st.calib.out[0][0];         // stored as received, encrypted
+    CHECK(flap_assign_chip(&f, 2, FLAP_NOT_A_PET));
+    CHECK(flap_passage_slot(&f, newest(&f)) == FLAP_NOT_A_PET);
+    CHECK(!flap_label_passage(&f, 2, FLAP_DIR_IN));    // the calibration stays
+    CHECK(f.st.calib.out[0][0] == out);
+
+    // even with the bytes of a direction, such a value moves nobody
+    const record_t again = { 3, 0x22, 0x60, 0x40 };
+    send_long(&f, &again, 1, at(8, 1, 0), 60000);
+    CHECK(spy.events == 0 && f.st.location[0] == FLAP_LOC_UNKNOWN);
+
+    f.dirty = false;
+    flap_reset_calibration(&f);
+    CHECK(f.dirty && flap_passage_slot(&f, newest(&f)) == 0 && flap_passage_dir(&f, &f.passages[0]) == -1);
+}
+
+static void test_calibration_belongs_to_a_session_and_survives_reboots(void)
+{
+    flap_t f = make(false, false);
+    const record_t out = { 1, 0x11, 0x60, 0x40 };
+    send_long(&f, &out, 1, at(10, 0, 0), 0);
+    CHECK(flap_assign_chip(&f, 1, 1) && flap_label_passage(&f, 1, FLAP_DIR_OUT));
+
+    flap_state_t saved = f.st;
+    flap_t rebooted;
+    flap_init(&rebooted, &f.cfg, &OPS, &saved);
+    const record_t next = { 2, 0x11, 0x60, 0x40 };
+    send_long(&rebooted, &next, 1, at(10, 1, 0), 0);
+    CHECK(spy.events == 1 && rebooted.st.location[0] == FLAP_LOC_OUTSIDE);
+
+    flap_passage_t other_session = *newest(&rebooted);
+    other_session.hdr[0] ^= 0xff;
+    CHECK(flap_passage_slot(&rebooted, &other_session) == 0 && flap_passage_dir(&rebooted, &other_session) == -1);
+}
+
+static void send_one(flap_t *f, int event, int chip, int out, int64_t ms)
+{
+    const record_t r = { event, chip, out, out ^ 0x20 };
+    send_long(f, &r, 1, at(14, 0, (int)(ms / 1000) % 60), ms);
+}
+
+static flap_t make_numbered(void)
+{
+    flap_t f = make(false, false);
+    other_session = false;
+    CHECK(flap_parse_chips(NUMBERS, &f.cfg));
+    return f;
+}
+
+static void check_number(const flap_t *f, const flap_passage_t *p, const char *expected)
+{
+    uint8_t number[FLAP_CHIP_LEN];
+    char text[FLAP_CHIP_TEXT];
+    CHECK(flap_passage_number(f, p, number));
+    flap_format_chip(number, text);
+    CHECK(!strcmp(text, expected));
+}
+
+static void test_chip_numbers_parsing(void)
+{
+    flap_cfg_t cfg;
+    char text[FLAP_CHIP_TEXT];
+    CHECK(flap_parse_chips("", &cfg) && !cfg.numbered);
+    // country 4, number 1: 4 * 2^38 = 2^40, little endian
+    CHECK(flap_parse_chips(" 8 : 004-000 000.000001 ", &cfg) && cfg.numbered == 0x80);
+    const uint8_t expected[FLAP_CHIP_LEN] = { 1, 0, 0, 0, 0, 1 };
+    CHECK(!memcmp(cfg.numbers[7], expected, FLAP_CHIP_LEN));
+    CHECK(flap_parse_chips("1:250268500000001,2:0A1B2c3d4e", &cfg) && cfg.numbered == 3);
+    flap_format_chip(cfg.numbers[0], text);
+    CHECK(!strcmp(text, "250268500000001"));
+    flap_format_chip(cfg.numbers[1], text);
+    CHECK(!strcmp(text, "0a1b2c3d4e"));
+    CHECK(flap_parse_chips("1:999274877906943", &cfg));       // the largest microchip number
+    flap_format_chip(cfg.numbers[0], text);
+    CHECK(!strcmp(text, "999274877906943"));
+    const char *bad[] = { "9:250268500000001", "0:250268500000001", "250268500000001", "1:25026850000000",
+                          "1:2502685000000012", "1:25026850000000a", "1:999274877906944", "1:0000000000",
+                          "1:000000000000000", "1:", "1:0a1b2c3d4g" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(!flap_parse_chips(bad[i], &cfg));
+}
+
+static void test_chips_recognised_by_number(void)
+{
+    flap_t f = make_numbered();
+    send_one(&f, 1, LUNA, 0x60, 0);
+    uint8_t number[FLAP_CHIP_LEN];
+    CHECK(!flap_passage_number(&f, newest(&f), number) && flap_passage_slot(&f, newest(&f)) == 0);
+    send_one(&f, 2, BLANK, 0x62, 2000);              // the record without a chip gives the key
+    CHECK(f.dirty && flap_passage_slot(&f, &f.passages[0]) == 1);
+    CHECK(flap_passage_slot(&f, newest(&f)) == FLAP_NOT_A_PET);
+    check_number(&f, &f.passages[0], "250268500000001");
+    check_number(&f, newest(&f), "0000000000");
+
+    // only the direction is left to tell, then every configured pet moves by itself
+    CHECK(flap_label_passage(&f, 1, FLAP_DIR_OUT) && spy.events == 0);
+    send_one(&f, 3, MILO, 0x60, 10000);
+    CHECK(spy.events == 1 && f.st.location[1] == FLAP_LOC_OUTSIDE);
+    check_number(&f, newest(&f), "0a1b2c3d4e");
+    send_one(&f, 4, LUNA, 0x61, 20000);
+    CHECK(spy.events == 2 && f.st.location[0] == FLAP_LOC_INSIDE);
+
+    // a chip without a configured number shows it, and can still be named by hand
+    send_one(&f, 5, STRANGER, 0x60, 30000);
+    CHECK(spy.events == 2 && flap_passage_slot(&f, newest(&f)) == 0);
+    check_number(&f, newest(&f), "0908070605");
+    CHECK(flap_assign_chip(&f, f.passage_id, 3) && flap_passage_slot(&f, newest(&f)) == 3);
+}
+
+static void test_chip_key_needs_the_record_without_chip(void)
+{
+    flap_t f = make_numbered();
+    send_one(&f, 1, LUNA, 0x60, 0);
+    send_one(&f, 2, MILO, 0x60, 1000);
+    send_one(&f, 3, STRANGER, 0x60, 2000);
+    CHECK(!f.st.chip_key.known);
+    send_one(&f, 4, BLANK, 0x62, 3000);
+    CHECK(f.st.chip_key.known == 1 && flap_passage_slot(&f, &f.passages[0]) == 1 &&
+          flap_passage_slot(&f, &f.passages[1]) == 2);
+
+    // without any configured number nothing is learned
+    flap_t g = make(false, false);
+    send_one(&g, 1, LUNA, 0x60, 0);
+    send_one(&g, 2, BLANK, 0x62, 1000);
+    CHECK(!g.st.chip_key.known);
+}
+
+static void test_chip_key_recovers_from_an_unusual_order(void)
+{
+    flap_t f = make_numbered();
+    send_one(&f, 1, BLANK, 0x62, 0);       // first alone: the pet then looks like the blank
+    send_one(&f, 2, LUNA, 0x60, 1000);
+    CHECK(flap_passage_slot(&f, newest(&f)) == FLAP_NOT_A_PET);
+    send_one(&f, 3, BLANK, 0x62, 3000);    // more frequent: it is the one without chip
+    CHECK(flap_passage_slot(&f, newest(&f)) == FLAP_NOT_A_PET && flap_passage_slot(&f, &f.passages[1]) == 1);
+    // and a rarer pet does not take its place afterwards
+    send_one(&f, 4, LUNA, 0x60, 9000);
+    CHECK(flap_passage_slot(&f, newest(&f)) == 1);
+}
+
+static void test_chip_key_moves_the_pets_seen_just_before(void)
+{
+    flap_t f = make_numbered();
+    // direction already calibrated for this session
+    f.st.calib.out_known = 1;
+    memcpy(f.st.calib.hdr, HDR, 2);
+    f.st.calib.out[0][0] = 0x60 ^ key(23);
+    f.st.calib.out[0][1] = 0x40 ^ key(24);
+    send_one(&f, 1, LUNA, 0x60, 0);
+    CHECK(spy.events == 0);
+    send_one(&f, 2, BLANK, 0x62, 2000);
+    CHECK(spy.events == 1 && f.st.location[0] == FLAP_LOC_OUTSIDE);
+    send_one(&f, 3, BLANK, 0x62, 4000);
+    CHECK(spy.events == 1);                 // once only
+}
+
+static void test_chip_key_follows_the_session_and_survives_reboots(void)
+{
+    flap_t f = make_numbered();
+    send_one(&f, 1, LUNA, 0x60, 0);
+    send_one(&f, 2, BLANK, 0x62, 1000);
+
+    flap_state_t saved = f.st;
+    flap_t g;
+    flap_init(&g, &f.cfg, &OPS, &saved);
+    send_one(&g, 3, MILO, 0x60, 10000);     // no blank needed after a restart
+    CHECK(flap_passage_slot(&g, newest(&g)) == 2);
+
+    // after a new pairing the key is found again, without any naming
+    other_session = true;
+    send_one(&g, 4, MILO, 0x60, 20000);
+    CHECK(flap_passage_slot(&g, newest(&g)) == 0);
+    send_one(&g, 5, BLANK, 0x62, 21000);
+    CHECK(flap_passage_slot(&g, &g.passages[1]) == 2);
+    other_session = false;
+
+    flap_reset_calibration(&g);
+    CHECK(!g.st.chip_key.known && flap_passage_slot(&g, newest(&g)) == 0);
+}
+
+static flap_t make_unnumbered(const char *country)
+{
+    flap_t f = make(false, false);
+    other_session = false;
+    f.cfg.home_country = flap_country_number(country);
+    return f;
+}
+
+static void test_countries_and_chip_lists(void)
+{
+    CHECK(flap_country_number("FR") == 250 && flap_country_number("gb") == 826);
+    CHECK(!flap_country_number("XX") && !flap_country_number("") && !flap_country_number("F"));
+    flap_cfg_t cfg;
+    char list[200];
+    CHECK(flap_parse_chips("3:250.269500000002,1:0a1b2c3d4e", &cfg));
+    flap_format_chips(&cfg, list, sizeof list);
+    CHECK(!strcmp(list, "1:0a1b2c3d4e,3:250269500000002"));
+    CHECK(!flap_parse_chips("1:250268500000001,2:250268500000001", &cfg));    // used twice
+    uint8_t number[FLAP_CHIP_LEN];
+    CHECK(flap_parse_chip("250 268 500000001", number) && !flap_parse_chip("1:250268500000001", number));
+}
+
+static void test_chips_discovered_without_configuration(void)
+{
+    flap_t f = make_unnumbered("FR");
+    send_one(&f, 1, LUNA, 0x60, 0);
+    send_one(&f, 2, BLANK, 0x62, 1000);
+    CHECK(!f.st.chip_key.known);            // one pet and one blank cannot be told apart yet
+    send_one(&f, 3, FELIX, 0x60, 2000);     // two numbers of the country: only one key explains them
+    CHECK(f.st.chip_key.known == 1);
+    check_number(&f, &f.passages[0], "250268500000001");
+    check_number(&f, &f.passages[2], "250269500000002");
+    CHECK(flap_passage_slot(&f, &f.passages[1]) == FLAP_NOT_A_PET);
+
+    uint8_t fresh[4][FLAP_CHIP_LEN];
+    CHECK(flap_new_chips(&f, fresh, 4) == 2 && flap_new_chips(&f, fresh, 1) == 1);
+    CHECK(flap_new_chips(&f, fresh, 4) == 2);
+    CHECK(flap_add_pet(&f, fresh[0], "luna") == 1);        // joins the pet of that name
+    CHECK(f.cfg_dirty && f.cfg.numbered == 1);
+    CHECK(flap_add_pet(&f, fresh[1], "Felix") == 3);       // takes a free slot
+    CHECK(flap_new_chips(&f, fresh, 4) == 0);
+    CHECK(flap_passage_slot(&f, &f.passages[0]) == 1 && flap_passage_slot(&f, &f.passages[2]) == 3);
+    char list[200];
+    flap_format_chips(&f.cfg, list, sizeof list);
+    CHECK(!strcmp(list, "1:250268500000001,3:250269500000002"));
+
+    // the same chip renames its pet; invalid values are refused
+    uint8_t felix[FLAP_CHIP_LEN], none[FLAP_CHIP_LEN] = { 0 };
+    CHECK(flap_parse_chip("250269500000002", felix));
+    CHECK(flap_add_pet(&f, felix, "Felix II") == 3 && !strcmp(f.cfg.pets[2], "Felix II"));
+    CHECK(!flap_add_pet(&f, felix, "a,b") && !flap_add_pet(&f, felix, "") && !flap_add_pet(&f, none, "x"));
+}
+
+static void test_discovery_with_one_pet_waits_for_the_blank_to_stand_out(void)
+{
+    flap_t f = make_unnumbered("FR");
+    send_one(&f, 1, LUNA, 0x60, 0);
+    send_one(&f, 2, BLANK, 0x62, 1000);
+    send_one(&f, 3, LUNA, 0x60, 2000);
+    send_one(&f, 4, BLANK, 0x62, 3000);
+    send_one(&f, 5, BLANK, 0x62, 4000);
+    CHECK(!f.st.chip_key.known);
+    send_one(&f, 6, BLANK, 0x62, 5000);
+    CHECK(f.st.chip_key.known == 1);
+    check_number(&f, &f.passages[0], "250268500000001");
+    uint8_t fresh[2][FLAP_CHIP_LEN];
+    CHECK(flap_new_chips(&f, fresh, 2) == 1);
+}
+
+static void test_discovery_needs_numbers_that_look_like_microchips(void)
+{
+    flap_t f = make_unnumbered("DE");       // the French numbers mean nothing here
+    send_one(&f, 1, LUNA, 0x60, 0);
+    send_one(&f, 2, BLANK, 0x62, 1000);
+    send_one(&f, 3, FELIX, 0x60, 2000);
+    send_one(&f, 4, BLANK, 0x62, 3000);
+    CHECK(!f.st.chip_key.known);
+
+    flap_t g = make_unnumbered("");         // a manufacturer code is recognised anywhere
+    send_one(&g, 1, MAKER, 0x60, 0);
+    send_one(&g, 2, BLANK, 0x62, 1000);
+    send_one(&g, 3, BLANK, 0x62, 2000);
+    send_one(&g, 4, BLANK, 0x62, 3000);
+    CHECK(g.st.chip_key.known == 1);
+    check_number(&g, &g.passages[0], "985000000000003");
+}
+
+static void test_naming_a_readable_chip_stores_its_number(void)
+{
+    flap_t f = make_numbered();
+    send_one(&f, 1, LUNA, 0x60, 0);
+    send_one(&f, 2, BLANK, 0x62, 1000);
+    send_one(&f, 3, STRANGER, 0x60, 2000);
+    const uint32_t id = f.passage_id;
+    CHECK(flap_assign_chip(&f, id, 4) && f.cfg_dirty && (f.cfg.numbered & 8));
+    CHECK(!memcmp(f.cfg.numbers[3], STRANGER_NUMBER, FLAP_CHIP_LEN));
+    CHECK(flap_passage_slot(&f, newest(&f)) == 4);
+
+    // so the pet is still known after a new pairing
+    other_session = true;
+    send_one(&f, 4, STRANGER, 0x60, 10000);
+    send_one(&f, 5, BLANK, 0x62, 11000);
+    CHECK(flap_passage_slot(&f, &f.passages[3]) == 4);
+
+    CHECK(flap_assign_chip(&f, f.passages[3].id, FLAP_NOT_A_PET) && !(f.cfg.numbered & 8));
+    CHECK(flap_passage_slot(&f, &f.passages[3]) == FLAP_NOT_A_PET);
+    other_session = false;
+}
+
 static void test_garbage_frames_are_safe(void)
 {
     flap_t f = make(true, true);
@@ -657,6 +1094,7 @@ int main(void)
     test_unknown_exit_inference();
     test_curfew_wrap_and_tried_to_go_out();
     test_flip();
+    test_set_pet_location();
     test_names_and_parsing();
     test_key_proof_needs_enough_hours();
     test_wrong_offset_is_never_proven();
@@ -665,6 +1103,22 @@ int main(void)
     test_clock_sync_on_dst_and_wrong_flap_clock();
     test_clock_sync_failures();
     test_rename_and_unnamed_pets();
+    test_long_report_needs_names_and_direction();
+    test_long_report_labelled_when_coming_in();
+    test_long_report_repeats_and_second_record();
+    test_values_of_no_pet_are_ignored_and_reset();
+    test_calibration_belongs_to_a_session_and_survives_reboots();
+    test_chip_numbers_parsing();
+    test_chips_recognised_by_number();
+    test_chip_key_needs_the_record_without_chip();
+    test_chip_key_recovers_from_an_unusual_order();
+    test_chip_key_moves_the_pets_seen_just_before();
+    test_chip_key_follows_the_session_and_survives_reboots();
+    test_countries_and_chip_lists();
+    test_chips_discovered_without_configuration();
+    test_discovery_with_one_pet_waits_for_the_blank_to_stand_out();
+    test_discovery_needs_numbers_that_look_like_microchips();
+    test_naming_a_readable_chip_stores_its_number();
     test_garbage_frames_are_safe();
     printf("All flap tests passed\n");
     return 0;

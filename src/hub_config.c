@@ -33,6 +33,9 @@
 #ifndef PETS
 #define PETS ""
 #endif
+#ifndef CHIPS
+#define CHIPS ""
+#endif
 #ifndef TIMEZONE
 #define TIMEZONE "CET-1CEST,M3.5.0,M10.5.0/3"
 #endif
@@ -49,7 +52,7 @@ hub_cfg_t g_cfg;
 #define STR_FIELDS(X) \
     X("w5s", wifi5_ssid) X("w5p", wifi5_pass) X("cc", country) \
     X("mqh", mqtt_host) X("mqu", mqtt_user) X("mqw", mqtt_pass) X("mqpre", mqtt_prefix) X("mqdis", disc_prefix) \
-    X("pets", pets) X("cflk", cf_lock) X("cfun", cf_unlock) X("tz", tz) X("ntp", ntp) X("adm", ota_pass)
+    X("pets", pets) X("chips", chips) X("cflk", cf_lock) X("cfun", cf_unlock) X("tz", tz) X("ntp", ntp) X("adm", ota_pass)
 
 #define SET_STR(field, value) strlcpy(g_cfg.field, value, sizeof g_cfg.field)
 
@@ -62,6 +65,7 @@ void cfg_save(void)
 #undef SAVE
     nvs_set_u16(h, "mqp", g_cfg.mqtt_port);
     nvs_set_u8(h, "toggle", g_cfg.toggle_on_in);
+    nvs_set_u8(h, "listen", g_cfg.listen);
     nvs_set_blob(h, "mac", g_cfg.hub_mac, 8);
     nvs_commit(h);
     nvs_close(h);
@@ -77,6 +81,7 @@ void cfg_load(void)
     SET_STR(mqtt_user, MQTT_USER);
     SET_STR(mqtt_pass, MQTT_PASS);
     SET_STR(pets, PETS);
+    SET_STR(chips, CHIPS);
     SET_STR(tz, TIMEZONE);
     SET_STR(ntp, NTP_SERVER);
     SET_STR(ota_pass, OTA_PASS);
@@ -103,6 +108,7 @@ void cfg_load(void)
         if (nvs_get_u16(h, "mqp", &p) == ESP_OK && p > 0) g_cfg.mqtt_port = p;
         uint8_t t = 0;
         if (nvs_get_u8(h, "toggle", &t) == ESP_OK) g_cfg.toggle_on_in = t != 0;
+        if (nvs_get_u8(h, "listen", &t) == ESP_OK) g_cfg.listen = t != 0;
         l = 8; nvs_get_blob(h, "mac", g_cfg.hub_mac, &l);
         nvs_close(h);
     }

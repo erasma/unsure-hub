@@ -17,11 +17,13 @@ static void led_task(void *arg)
         [LED_NO_WIFI]   = { 16, 0, 0 },
         [LED_SEARCHING] = { 16, 6, 0 },
         [LED_FLAP]      = { 0, 8, 0 },
+        [LED_LISTENING] = { 0, 0, 16 },
     };
     bool lit = false;
     for (;;) {
         led_state_t state = s_state();
-        lit = state == LED_FLAP || !lit;    // steady when connected, 1 s blink otherwise
+        // steady when connected or listening, 1 s blink otherwise
+        lit = state == LED_FLAP || state == LED_LISTENING || !lit;
         const uint8_t *c = COLORS[state];
         // written on every round, which also repairs a corrupted transfer
         led_strip_set_pixel(s_led, 0, lit ? c[0] : 0, lit ? c[1] : 0, lit ? c[2] : 0);

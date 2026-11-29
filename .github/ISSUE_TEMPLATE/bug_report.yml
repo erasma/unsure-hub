@@ -41,5 +41,5 @@ body:
     id: logs
     attributes:
       label: Relevant Logs
-      description: Paste messages from the `sureflap/debug` MQTT topic or the USB serial monitor (with any secrets removed).
+      description: Paste the debug log of the status page (**Save the log**), or messages from the `sureflap/debug` MQTT topic or the USB serial monitor (with any secrets and chip numbers removed).
       render: text

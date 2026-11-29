@@ -1,5 +1,5 @@
 # Example Lovelace dashboard section for Home Assistant (MQTT Auto-Discovery).
-# Pets are numbered by chip slot (1 to 8). The tiles show the names set on the hub;
+# Pets are numbered 1 to 8. The tiles show the names set on the hub;
 # rename a pet with text.catflap_pet_<slot>_name.
 type: grid
 columns: 2

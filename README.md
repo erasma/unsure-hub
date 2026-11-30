@@ -11,6 +11,21 @@ No cloud account, no official SureFlap Hub, no companion server, no TLS hacks, a
 └──────────────────────┘                                 └────────────────────┘                                  └────────────────┘
 ```
 
+## Contents
+
+- [Features](#features)
+- [Hardware](#hardware-required--compatibility)
+- [Quick start](#quick-start)
+- [Home Assistant and MQTT](#home-assistant-and-mqtt)
+- [Wireless updates](#wireless-updates-ota)
+- [Flap clock](#flap-clock)
+- [Curfew](#curfew)
+- [Troubleshooting](#troubleshooting)
+- [Returning to the official hub](#returning-to-the-official-sureflap-hub)
+- [Protocol documentation](#protocol-documentation)
+- [Development](#development)
+- [Project layout](#project-layout)
+
 ## Features
 
 * **Full two-way local control:** Set lock mode (**Unlocked**, **Keep In**, **Keep Out**, **Locked**, **Curfew**) directly from Home Assistant.
@@ -128,42 +143,17 @@ Some flaps report their passages in [long reports](docs/PROTOCOL.md#long-reports
 A line headed **record 2** (second event of one report) has its own direction values: tell its direction once too. After a new pairing the pets are recognised again by themselves; only the directions must be told again.
 
 A pet can also be chosen on a line with **Name chip**: once the hub can read the number, it is stored with the pet like a typed one; before that, the name only holds for the session. **Calibration**, under the list, shows what the hub holds; **Reset the calibration** forgets everything but the pet table.
-* Every line of the list is also published to the MQTT topic `<prefix>/passage` (`sureflap/passage` by default), not retained, whether it is named or not:
-
-  ```json
-  {"id":12,"time":"18:22:47","record":1,"chip":"0123456789ab","code":"d15d","slot":1,"pet":"Luna","direction":"in","ignored":false,"chip_number":"250268500000001"}
-  ```
-
-  `slot` is `0`, and `pet`, `direction` or `chip_number` are `null`, while they are unknown; a record without a chip, or marked as not a pet, has `ignored` set. The first passage after a pairing is published before the chip can be read. Filter on `pet` and `direction` in your automations.
-* A pet that only looks through the flap can be reported as going out. [Setting its position](#positions) corrects it.
+* Every line of the list is also [published over MQTT](MQTT_HOME_ASSISTANT.md#events-and-debug), whether it is named or not.
+* A pet that only looks through the flap can be reported as going out. [Setting its position](MQTT_HOME_ASSISTANT.md#positions) corrects it.
 * The time of a passage is the time the hub received it, so passages kept by the flap while the hub was unreachable get the time of the reconnection.
 
-### 4. Add Home Assistant Automations & Dashboard (`homeassistant/`)
+## Home Assistant and MQTT
 
-All entities (`sensor.catflap_*`, `select.catflap_lock_mode`, ...) are created automatically.
+With MQTT configured, the hub appears in Home Assistant through MQTT Discovery, as a **SureFlap Cat Flap** device: the lock mode, the curfew, the battery, the last event and, for each pet, its location, a flip button, its name and a location setting. Pets are numbered 1 to 8 (the chip slot of a register-based flap), so renaming one keeps its entities and history.
 
-**Pets** are numbered 1 to 8 (the chip slot of a register-based flap), so renaming one keeps its entities and history:
+When a pet used another door, set its position with **Pet positions** on the configuration page, applied at once, or from Home Assistant.
 
-| Entity | Role |
-|---|---|
-| `sensor.catflap_pet_1` | location (`inside` / `outside`) |
-| `button.catflap_pet_1_flip` | manual inside / outside correction |
-| `text.catflap_pet_1_name` | the pet name (device page, *Configuration* section) |
-| `select.catflap_pet_1_location` | sets the location to `inside` or `outside` |
-
-<a id="positions"></a>**Positions:** when a pet used another door, set its position with **Pet positions** on the configuration page (applied at once, without a restart), with its `select` entity, or by publishing `inside` or `outside`, not retained, to `<prefix>/pet/<slot>/location/set`:
-
-```yaml
-action: mqtt.publish
-data:
-  topic: sureflap/pet/1/location/set
-  payload: inside
-```
-
-Edit the text entity to rename a pet; the hub saves the name and updates the entity names, the last event and the web page. A pet the flap reports without a name appears as `Pet <slot>`, ready to be named. Clearing a name removes the entities of a pet the flap has never reported. A name you override in the Home Assistant entity settings takes precedence over the hub's.
-
-1. *(Optional)* Copy [`homeassistant/packages/sureflap_local.yaml`](homeassistant/packages/sureflap_local.yaml) into your Home Assistant `packages/` directory (or merge its `automation` block into `configuration.yaml`) to add the evening curfew safety-net and low-battery notification automations.
-2. Add the tiles from [`homeassistant/dashboard-card.yaml`](homeassistant/dashboard-card.yaml) to your dashboard.
+The topics, the payloads, the entities and the commands are described in [`MQTT_HOME_ASSISTANT.md`](MQTT_HOME_ASSISTANT.md). An example dashboard section and optional automations are in [`homeassistant/`](homeassistant/README.md).
 
 ---
 
@@ -253,6 +243,26 @@ The protocol logic (`src/flap.c`) and the reading of the frames in listening mod
 gcc -std=gnu11 -Wall -Wextra -Werror -I src src/flap.c test/test_flap.c -lm -o test_flap && ./test_flap
 gcc -std=gnu11 -Wall -Wextra -Werror -I src src/listen.c test/test_listen.c -o test_listen && ./test_listen
 ```
+
+## Project layout
+
+| Path | Content |
+| --- | --- |
+| `src/main.c` | entry point: 802.15.4 radio and Wi-Fi |
+| `src/flap.c`, `src/flap.h` | protocol decoding and pet state machine, in plain C |
+| `src/listen.c`, `src/listen.h` | listening mode: frames of the flap and of another hub told apart, in plain C |
+| `src/bridge.c` | MQTT, Home Assistant discovery, time and saved flap state |
+| `src/web_ui.c`, `src/captive_dns.c` | web interface, captive portal of the setup network |
+| `src/hub_config.c` | configuration stored in flash |
+| `src/ota.c` | ArduinoOTA-compatible updates |
+| `src/debug_log.c`, `src/status_led.c` | debug log of the status page, status LED |
+| `src/secrets.h.example` | optional settings compiled into the firmware |
+| `data/` | web interface, embedded in the firmware |
+| `test/` | tests of the plain C modules, run on the computer |
+| `homeassistant/` | dashboard section and automations, with their installation notes |
+| `MQTT_HOME_ASSISTANT.md` | MQTT topics, Home Assistant entities and commands |
+| `docs/PROTOCOL.md` | protocol reference |
+| `platformio.ini`, `CMakeLists.txt`, `sdkconfig.defaults`, `partitions.csv` | build and flash layout, for PlatformIO and ESP-IDF |
 
 ## Credits & License
 

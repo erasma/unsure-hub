@@ -231,14 +231,6 @@ table.pets td {
     padding: 3px 4px
 }
 
-table.pets input {
-    width: 100%;
-    padding: 9px;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-    font-size: .95rem
-}
-
 .passage {
     border-top: 1px solid var(--line);
     padding: 8px 0
@@ -256,16 +248,6 @@ table.pets input {
     margin-top: 6px
 }
 
-.passage select {
-    padding: 7px;
-    border: 1px solid var(--line);
-    border-radius: 9px
-}
-
-.passage.ignored {
-    opacity: .55
-}
-
 .calibration {
     font-size: .85rem;
     margin: 6px 0 10px
@@ -274,6 +256,52 @@ table.pets input {
 .btn:disabled {
     opacity: .4;
     cursor: default
+}
+
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px
+}
+
+.btn.active {
+    background: var(--blue);
+    color: #fff
+}
+
+/* the table of the status page scrolls sideways on a narrow screen */
+.table-scroll {
+    overflow-x: auto
+}
+
+#pets td {
+    border-top: 1px solid var(--line);
+    padding: 7px 4px
+}
+
+.chip {
+    font-size: .8rem
+}
+
+#pets form {
+    display: flex;
+    align-items: center;
+    gap: 6px
+}
+
+#pets input[name=name] {
+    width: 8em
+}
+
+.controls select,
+.controls input,
+#pets select,
+#pets input {
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 9px
 }
 
 .btn-small {

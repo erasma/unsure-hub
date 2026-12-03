@@ -9,7 +9,7 @@
 //
 // First boot (empty NVS, no compiled secrets.h):
 //   Starts open Wi-Fi AP "SureFlap-hub" -> http://192.168.4.1/ to configure
-//   Wi-Fi, MQTT, pets and time zone (persisted in NVS across OTAs).
+//   Wi-Fi, MQTT and time zone (persisted in NVS across OTAs).
 
 #include <string.h>
 #include <stdio.h>
@@ -46,6 +46,8 @@
 #define TX_DELAY_US 3000
 // from the 0x09 which keeps the flap awake to the command, inside its ~200 ms window
 #define COMMAND_DELAY_MS 15
+// the flap checks in every 5 s: heard again after this long, it has connected anew
+#define RECONNECT_US 120000000LL
 
 static const char *TAG = "sureflap_hub";
 
@@ -94,6 +96,10 @@ static uint8_t cmd_buf[64];
 static int cmd_len = 0;
 static int cmd_retries = 0;
 static bool cmd_waiting_ack = false;
+// a command of record.h: sent as the reply to the check-in itself, as an official hub does
+static bool cmd_direct = false;
+// reading the flap: gives way to any other command, and its progress is not reported
+static bool cmd_background = false;
 
 static void log_scan(void)
 {
@@ -172,6 +178,7 @@ void hub_set_listening(bool on)
     cmd_waiting_ack = false;
     taskEXIT_CRITICAL(&cmd_mux);
     dev_online = false;     // the flap may have joined the other hub meanwhile
+    last_beacon_us = 0;     // its next check-in counts as a new connection
     if (r154_started) {     // otherwise start_154 applies it
         esp_ieee802154_set_promiscuous(on);
         esp_ieee802154_receive();
@@ -316,6 +323,8 @@ static bool queue_writereg1(uint16_t reg, uint8_t val)
     cmd_len = 12;
     cmd_retries = 3;
     cmd_waiting_ack = false;
+    cmd_direct = false;
+    cmd_background = false;
     taskEXIT_CRITICAL(&cmd_mux);
     hub_log("cmd-queued ", pkt, 12);
     return true;
@@ -332,6 +341,24 @@ bool hub_queue_write(uint16_t reg, uint8_t value)
     bool busy = cmd_retries > 0;
     taskEXIT_CRITICAL(&cmd_mux);
     return !busy && queue_writereg1(reg, value);
+}
+
+bool hub_queue_record(const uint8_t *frame, size_t n, bool background)
+{
+    if (n > sizeof cmd_buf) return false;
+    taskENTER_CRITICAL(&cmd_mux);
+    bool free = !listening && (cmd_retries == 0 || cmd_background);
+    if (free) {
+        memcpy(cmd_buf, frame, n);
+        cmd_len = (int)n;
+        cmd_retries = 3;
+        cmd_waiting_ack = false;
+        cmd_direct = true;
+        cmd_background = background;
+    }
+    taskEXIT_CRITICAL(&cmd_mux);
+    if (free) hub_log("cmd-queued ", frame, (int)n);
+    return free;
 }
 
 static void hub_tx(uint8_t type, bool ack, const uint8_t *dst, const uint8_t *pl, int n)
@@ -410,20 +437,32 @@ static void hub_handle(const rxf_t *r)
         hub_tx(1, true, src, out, 4);
         hub_log("start ", p, n);
     } else if (p[0] == 0x08 && n > 2) { // 5.56 s Periodic Online Beacon
+        int64_t previous = last_beacon_us;
         last_beacon_us = esp_timer_get_time();
+        if (!previous || last_beacon_us - previous > RECONNECT_US) bridge_on_connect();
         dev_online = true;
         uint8_t txpkt[64];
         int txlen = 0;
+        bool direct = false, background = false;
         taskENTER_CRITICAL(&cmd_mux);
         if (cmd_retries > 0 && cmd_len > 0) {
             txlen = cmd_len;
             memcpy(txpkt, cmd_buf, txlen);
+            direct = cmd_direct;
+            background = cmd_background;
             cmd_retries--;
             cmd_waiting_ack = true;
         }
         taskEXIT_CRITICAL(&cmd_mux);
 
-        if (txlen > 0) {
+        if (txlen > 0 && direct) {
+            // the flap's acknowledgement is then answered with 0x0a, as after any command
+            txpkt[1] = hub_txseq++;
+            hub_tx(1, true, src, txpkt, txlen);
+            hub_log("online ", p, n);
+            hub_log("txcmd ", txpkt, txlen);
+            if (!background) bridge_on_tx(false);
+        } else if (txlen > 0) {
             // Tell flap to stay awake (0x09), wait inside its ~200 ms RX window, then transmit
             reply_checkin(src, 0x09);
             hub_log("online ", p, n);
@@ -450,10 +489,11 @@ static void hub_handle(const rxf_t *r)
         bridge_on_frame(p, n);
     } else if (p[0] == 0x02 && n > 2) { // Flap MiWi ACK
         dev_online = true;
-        bool was_waiting = false;
+        bool was_waiting = false, background = false;
         taskENTER_CRITICAL(&cmd_mux);
         if (cmd_waiting_ack) {
             was_waiting = true;
+            background = cmd_background;
             cmd_waiting_ack = false;
             cmd_retries = 0;
         }
@@ -464,7 +504,7 @@ static void hub_handle(const rxf_t *r)
         out[3] = 0;
         hub_tx(1, false, src, out, 4);
         hub_log(was_waiting ? "txcmd-ack " : "ack ", p, n);
-        if (was_waiting) bridge_on_tx(true);
+        if (was_waiting && !background) bridge_on_tx(true);
     } else if (p[0] == 0x0a && n > 1) {
         dev_ctr = p[1];
         hub_log("resync ", p, n);
@@ -485,6 +525,8 @@ static void listen_frame(const rxf_t *r)
     // the address to set as "Hub radio address" to take the flap over from that hub
     if (f.new_hub) hub_log("listen-hub ", heard.hub, 8);
     hub_log(f.tag, f.payload, (int)f.len);
+    // its commands teach how to send them: see record.h
+    if (!strcmp(f.tag, "txcmd ")) bridge_on_hub_frame(f.payload, (int)f.len);
     if (f.report) {
         check_session(f.payload, (int)f.len);
         bridge_on_frame(f.payload, (int)f.len);

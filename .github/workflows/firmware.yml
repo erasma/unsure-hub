@@ -19,8 +19,11 @@ jobs:
       - name: Run firmware protocol tests on the host
         run: |
           gcc -std=gnu11 -Wall -Wextra -Werror -I src \
-            src/flap.c test/test_flap.c -lm -o /tmp/test_flap
+            src/flap.c src/record.c test/test_flap.c -lm -o /tmp/test_flap
           /tmp/test_flap
+          gcc -std=gnu11 -Wall -Wextra -Werror -I src \
+            src/record.c test/test_record.c -o /tmp/test_record
+          /tmp/test_record
           gcc -std=gnu11 -Wall -Wextra -Werror -I src \
             src/listen.c test/test_listen.c -o /tmp/test_listen
           /tmp/test_listen

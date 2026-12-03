@@ -22,23 +22,54 @@
             <p><strong>Date/time :</strong> <span id="time">-</span></p>
             <p><strong>Flap session :</strong> <span id="session">-</span></p>
             <p><strong>Flap clock :</strong> <span id="flap-clock">-</span></p>
+            <p><strong>Command key :</strong> <span id="command-key">-</span></p>
         </div>
         <div class="section-title"><h3>Cat flap</h3></div>
         <div class="info-grid">
-            <p><strong>Lock mode :</strong> <span id="lock-mode">-</span></p>
             <p><strong>Last command :</strong> <span id="command-status">-</span></p>
             <p><strong>Battery :</strong> <span id="battery">-</span></p>
             <p><strong>Last event :</strong> <span id="last-event">-</span></p>
         </div>
+        <form method="POST" action="/command" class="controls" id="lock-controls">
+            <span><strong>Lock mode :</strong> <span id="lock-mode">-</span></span>
+            <select name="lock" aria-label="Lock mode" required disabled>
+                <option>Unlocked</option>
+                <option>Keep In</option>
+                <option>Keep Out</option>
+                <option>Locked</option>
+            </select>
+            <button type="submit" class="btn btn-light btn-small" disabled>Set</button>
+        </form>
+        <form method="POST" action="/command" class="controls" id="curfew-controls">
+            <span><strong>Curfew :</strong> <span id="curfew-state">-</span></span>
+            <label>from <input type="time" name="lock_at" required></label>
+            <label>to <input type="time" name="unlock_at" required></label>
+            <button type="submit" class="btn btn-light btn-small">Save times</button>
+            <button type="submit" class="btn btn-light btn-small" name="curfew" value="on" id="curfew-button"
+                    disabled>Enable curfew</button>
+        </form>
+        <p class="muted" id="curfew-note" hidden></p>
         <div class="section-title"><h3>Pets</h3></div>
-        <div id="pets" class="info-grid"></div>
+        <div id="pets" class="table-scroll"></div>
+        <p class="muted" id="access-note" hidden>Keep Out lets a pet go out but not back in, and Locked stops it both
+            ways: mind where it is, as it may be shut outside.</p>
+        <form method="POST" action="/command" class="controls" id="chip-controls" hidden>
+            <button type="submit" class="btn btn-light btn-small" name="chips" value="read" id="chips-button"
+                    disabled>Read the chips of the flap</button>
+            <span class="muted" id="chips-state"></span>
+        </form>
         <div id="new-chips"></div>
+        <details id="ignored-chips" hidden>
+            <summary class="muted">Ignored chips</summary>
+            <p class="muted">Chips of forgotten pets: reading the flap no longer adds them. Name one to add it back.</p>
+            <div id="ignored-list"></div>
+        </details>
     </section>
     <section class="card">
         <div class="section-title"><h3>Passages</h3></div>
-        <p class="muted">Latest records of the flap, newest first. First name the chip of a pet you saw going
-            through; then, on one of its lines, tell whether it went out or came in. Both apply to the following
-            passages. Mark the values that belong to no pet as such, or leave them alone.</p>
+        <p class="muted">Latest records of the flap, newest first. With a command key, the hub reads the
+            direction of a passage by itself. On a line asking for it, tell whether the pet went out or came in:
+            it applies to the following passages. Records without a chip are left out.</p>
         <div id="passages">Nothing since the hub started</div>
         <div class="section-title"><h3>Calibration</h3></div>
         <div id="calibration" class="calibration muted">-</div>

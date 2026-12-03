@@ -1,5 +1,5 @@
 # Drop into your Home Assistant `packages/` directory (or merge into configuration.yaml).
-# All cat flap entities (sensors, select.catflap_lock_mode, button.catflap_pet_<slot>_flip)
+# All cat flap entities (sensors, select.catflap_lock_mode, select.catflap_pet_<slot>_location)
 # are created automatically via MQTT Auto-Discovery — no input_select helpers required!
 #
 # Implements "Onboard Curfew as Fallback + Home Assistant Control on Top":

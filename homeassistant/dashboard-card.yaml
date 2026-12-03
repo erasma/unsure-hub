@@ -11,24 +11,14 @@ cards:
   - type: tile
     entity: sensor.catflap_pet_2
     state_content: [state, since]
-  - type: button
-    entity: button.catflap_pet_1_flip
-    icon: mdi:swap-horizontal
-    show_state: false
-    tap_action:
-      action: perform-action
-      perform_action: button.press
-      target:
-        entity_id: button.catflap_pet_1_flip
-  - type: button
-    entity: button.catflap_pet_2_flip
-    icon: mdi:swap-horizontal
-    show_state: false
-    tap_action:
-      action: perform-action
-      perform_action: button.press
-      target:
-        entity_id: button.catflap_pet_2_flip
+  - type: tile
+    entity: select.catflap_pet_1_location
+    features:
+      - type: select-options
+  - type: tile
+    entity: select.catflap_pet_2_location
+    features:
+      - type: select-options
   - type: tile
     entity: select.catflap_lock_mode
     name: Set Lock Mode

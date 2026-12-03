@@ -13,19 +13,145 @@ const MQTT_TEXT = {
     not_configured: 'MQTT not configured'
 };
 
-function flapClockText(clock) {
+function flapClockText(clock, records) {
     if (clock.synced_at) return `synchronised at ${clock.synced_at}`;
     if (clock.key_proven) return 'synchronisation pending';
+    // such a flap does not send the reports the key of its clock is learnt from
+    if (records) return 'not set by the hub for a flap using records';
     return 'waiting for enough hourly clock reports (up to 9 hours)';
 }
 
-function petLine(pet) {
-    const line = document.createElement('p');
-    const name = document.createElement('strong');
-    name.textContent = `${pet.name} : `;
-    line.append(name, pet.location);
-    if (pet.chip) line.append(element('span', {className: 'muted'}, ` (chip ${pet.chip})`));
-    return line;
+function commandKeyText(key) {
+    if (!key) return 'none: needed by some flaps, see Listening mode';
+    if (key.ready) return `ready (session ${key.session})`;
+    return `of session ${key.session}, which the flap has left: capture it again`;
+}
+
+// Buttons telling where a pet is, when it did not use the flap.
+function positionForm(pet) {
+    const button = (name, label) => element('button', {type: 'submit', name, value: pet.slot,
+        className: 'btn btn-light btn-small' + (pet.location === name ? ' active' : '')}, label);
+    return element('form', {method: 'POST', action: '/location'},
+        button('inside', 'Inside'), button('outside', 'Outside'));
+}
+
+const ACCESS_NAMES = ['Unlocked', 'Indoor only', 'Keep Out', 'Locked'];
+
+// The list changing what a flap using records lets a pet do, showing its current access.
+function accessForm(pet, ready) {
+    const known = pet.access !== null;
+    const select = element('select', {name: 'access', required: true, disabled: !known || !ready},
+        ...ACCESS_NAMES.map(name => element('option', {selected: pet.access === name}, name)));
+    const button = element('button', {type: 'submit', name: 'pet', value: pet.slot, disabled: !known || !ready,
+        className: 'btn btn-light btn-small'}, 'Set');
+    button.dataset.pet = pet.name;
+    return element('form', {method: 'POST', action: '/command',
+        title: known ? '' : 'The flap has not told where it keeps this chip'}, select, button);
+}
+
+// The name of a pet, in a field changing it.
+function nameForm(pet) {
+    const button = element('button', {type: 'submit', className: 'btn btn-light btn-small'}, 'Save');
+    button.dataset.pet = pet.name;
+    return element('form', {method: 'POST', action: '/pets'},
+        element('input', {type: 'hidden', name: 'slot', value: pet.slot}),
+        element('input', {name: 'name', defaultValue: pet.name, maxLength: 31,
+            title: 'Name of the pet; save it empty to forget the pet'}),
+        button);
+}
+
+function petRow(pet, key) {
+    const cell = (...content) => element('td', {}, ...content);
+    const name = cell(nameForm(pet));
+    if (pet.chip) name.append(element('div', {className: 'muted chip'}, `chip ${pet.chip}`));
+    const row = element('tr', {}, name, cell(pet.location), cell(positionForm(pet)));
+    if (key) row.append(cell(element('strong', {}, pet.access ?? 'unknown')), cell(accessForm(pet, key.ready)));
+    return row;
+}
+
+// One row per pet: its position and, for a flap using records, its access, each followed
+// by the controls changing it.
+function petTable(pets, key) {
+    const title = (text, colSpan = 1) => element('th', {colSpan}, text);
+    const titles = element('tr', {}, title('Pet'), title('Position', 2));
+    if (key) titles.append(title('Access', 2));
+    return element('table', {className: 'pets'}, element('thead', {}, titles),
+        element('tbody', {}, ...pets.map(pet => petRow(pet, key))));
+}
+
+let shownPets = '';
+
+// Rebuilt only on a change, so that a button is not replaced while being pressed.
+function showPets(s) {
+    const list = document.getElementById('pets');
+    const content = JSON.stringify([s.pets, s.command_key]);
+    if (content === shownPets || list.contains(document.activeElement)) return;
+    shownPets = content;
+    if (s.pets.length) list.replaceChildren(petTable(s.pets, s.command_key));
+    else list.textContent = 'No pet yet: they show up once the flap tells about them';
+}
+
+let shownTimes;    // the curfew times last put in their fields
+
+// The curfew and its times.
+function showCurfew(s, ready) {
+    const {enabled, lock_at, unlock_at, flap} = s.curfew;
+    const form = document.getElementById('curfew-controls');
+    // only on a change, so that times not yet saved are kept
+    if (shownTimes !== `${lock_at} ${unlock_at}`) {
+        shownTimes = `${lock_at} ${unlock_at}`;
+        form.elements.lock_at.value = lock_at;
+        form.elements.unlock_at.value = unlock_at;
+    }
+    const button = document.getElementById('curfew-button');
+    button.disabled = !ready && !enabled;
+    button.value = enabled ? 'off' : 'on';
+    button.textContent = enabled ? 'Disable curfew and unlock' : 'Enable curfew';
+    button.classList.toggle('active', enabled);
+    setText('curfew-state', enabled ? 'on' : 'off');
+    // a flap using records is kept in by the hub; another one keeps its own curfew
+    setText('curfew-note', s.command_key
+        ? 'While the curfew is on, the hub keeps the flap in between these times and unlocks it otherwise.'
+        : `The flap keeps its own curfew: saving writes these times into it${
+            flap ? ` (it has ${flap.lock_at} to ${flap.unlock_at})` : ''}.`);
+    document.getElementById('curfew-note').hidden = false;
+}
+
+let shownLock;    // the mode of the flap last put in the lock list
+
+// The lock mode, and the list changing it.
+function showLock(s, ready) {
+    // during the curfew of the hub, the mode the flap is in too
+    setText('lock-mode', s.lock_mode === s.flap_mode ? s.lock_mode : `${s.lock_mode} (${s.flap_mode})`);
+    const form = document.getElementById('lock-controls');
+    const list = form.elements.lock;
+    // only on a change, so that a choice not yet sent is kept
+    if (s.flap_mode !== shownLock) {
+        shownLock = s.flap_mode;
+        list.value = shownLock;
+    }
+    list.disabled = !ready;
+    form.querySelector('button').disabled = !ready;
+}
+
+// The session of the flap, and the state of its register key where one is expected.
+function sessionText(session, records) {
+    if (!session) return 'waiting for the flap';
+    if (session.verified) return `${session.id} - key verified`;
+    return records ? session.id : `${session.id} - key not verified yet`;
+}
+
+// A flap using records only takes commands while the key of its session is known.
+function showControls(s) {
+    const ready = !s.command_key || s.command_key.ready;
+    showLock(s, ready);
+    showCurfew(s, ready);
+    document.getElementById('access-note').hidden = !s.command_key;
+    // only a flap using records tells its chips
+    document.getElementById('chip-controls').hidden = !s.command_key;
+    const reading = s.chip_reading === 'reading';
+    document.getElementById('chips-button').disabled = !s.command_key?.ready || reading;
+    setText('chips-state', reading ? 'reading, a few minutes' : s.chip_reading ?? 'read when the flap connects');
 }
 
 function element(tag, attributes, ...children) {
@@ -34,83 +160,75 @@ function element(tag, attributes, ...children) {
     return node;
 }
 
-// A chip read from the flap that no pet has yet: naming it adds the pet.
-function newChipRow(chip) {
+// A chip that no pet has: a new one read from the flap, or that of a forgotten pet. Naming
+// it adds the pet.
+function chipRow(chip, label) {
     return element('form', {method: 'POST', action: '/pets', className: 'new-chip'},
-        element('span', {}, `New chip ${chip}`),
+        element('span', {}, `${label} ${chip}`),
         element('input', {type: 'hidden', name: 'chip', value: chip}),
         element('input', {name: 'name', placeholder: 'Pet name', required: true, maxLength: 31}),
         element('button', {type: 'submit', className: 'btn btn-light btn-small'}, 'Add this pet'));
 }
 
-let shownChips = '';
+const shownChips = {};
 
 // Rebuilt only on a change, and never while a name is being typed.
-function showNewChips(chips) {
-    const list = document.getElementById('new-chips');
+function showChips(id, chips, label) {
+    const list = document.getElementById(id);
     const content = JSON.stringify(chips);
-    if (content === shownChips || list.contains(document.activeElement)) return;
-    shownChips = content;
-    list.replaceChildren(...chips.map(newChipRow));
+    if (content === shownChips[id] || list.contains(document.activeElement)) return;
+    shownChips[id] = content;
+    list.replaceChildren(...chips.map(chip => chipRow(chip, label)));
 }
 
-const NOT_A_PET = 9;
-
-// A passage of the flap with the form that names its chip or tells its direction.
-function passageRow(passage, pets) {
-    const select = element('select', {name: 'slot'}, element('option', {value: ''}, 'Choose a pet'));
-    for (let slot = 1; slot <= 8; slot++) {
-        const pet = pets.find(p => p.slot === slot);
-        select.append(element('option', {value: slot}, pet ? pet.name : `Pet ${slot}`));
-    }
-    select.append(element('option', {value: NOT_A_PET}, 'Not a pet'),
-        element('option', {value: 0}, 'Forget this chip'));
-    if (passage.ignored) select.value = NOT_A_PET;
-    else if (passage.slot) select.value = passage.slot;
-    const button = (value, label, disabled = false) => element('button',
-        {type: 'submit', name: 'action', value, disabled, className: 'btn btn-light btn-small'}, label);
-    // the direction bytes of other records mean nothing: only a named pet calibrates them
-    const unnamed = !passage.slot;
-    const who = passage.ignored ? 'Not a pet' : passage.pet ?? 'Unknown chip';
+// A passage of the flap, with buttons telling its direction where the hub cannot read it.
+function passageRow(passage) {
+    const who = passage.pet ?? 'Unknown chip';
     const record = passage.record > 1 ? `, record ${passage.record}` : '';
-    const direction = {in: 'came in', out: 'went out'}[passage.direction] ?? 'direction unknown';
-    return element('div', {className: passage.ignored ? 'passage ignored' : 'passage'},
+    const direction = {in: 'came in', out: 'went out'}[passage.direction]
+        ?? (passage.direction_read ? 'did not go through' : 'direction unknown');
+    const row = element('div', {className: 'passage'},
         element('p', {},
             element('strong', {}, `${passage.time ?? '--:--:--'} ${who}`),
-            passage.ignored ? ' ' : ` - ${direction} `,
+            ` - ${direction} `,
             element('span', {className: 'muted'},
-                `(chip ${passage.chip_number ?? passage.chip}, code ${passage.code}${record})`)),
-        element('form', {method: 'POST', action: '/passage'},
+                `(chip ${passage.chip_number ?? passage.chip}, code ${passage.code}${record})`)));
+    // the direction bytes of other records mean nothing: only those of a pet calibrate them
+    if (passage.slot && !passage.direction_read) {
+        const button = (value, label) => element('button',
+            {type: 'submit', name: 'action', value, className: 'btn btn-light btn-small'}, label);
+        row.append(element('form', {method: 'POST', action: '/passage'},
             element('input', {type: 'hidden', name: 'id', value: passage.id}),
-            select, button('pet', 'Name chip'), button('out', 'It went out', unnamed),
-            button('in', 'It came in', unnamed)));
+            button('out', 'It went out'), button('in', 'It came in')));
+    }
+    return row;
 }
 
 function showCalibration(calibration) {
-    const lines = calibration.directions.map(d => `Record ${d.record}: going out ${d.out}, coming in ${d.in}`)
-        .concat(calibration.chips.map(c => `Chip ${c.chip} (record ${c.record}): ${c.pet ?? 'not a pet'}`));
+    const lines = calibration.directions.map(d => `Record ${d.record}: going out ${d.out}, coming in ${d.in}`);
     if (lines.length) lines.unshift(`Flap session ${calibration.session}`);
     if (calibration.readable.length) {
         lines.unshift(`Chip numbers readable (session ${calibration.key_session}): `
             + `record ${calibration.readable.join(' and ')}`);
     }
     document.getElementById('calibration').replaceChildren(
-        ...(lines.length ? lines : ['Nothing named yet']).map(text => element('div', {}, text)));
+        ...(lines.length ? lines : ['Nothing yet']).map(text => element('div', {}, text)));
 }
 
 let shownPassages = '';
 
-// Rebuilt only on a change, and never while a choice is being made.
+// Rebuilt only on a change, and never while a button is being pressed.
 function showPassages(s) {
     const list = document.getElementById('passages');
-    const content = JSON.stringify([s.passages, s.pets.map(p => [p.slot, p.name])]);
+    const content = JSON.stringify(s.passages);
     if (content === shownPassages || list.contains(document.activeElement)) return;
     shownPassages = content;
-    if (s.passages.length) list.replaceChildren(...s.passages.map(p => passageRow(p, s.pets)));
+    if (s.passages.length) list.replaceChildren(...s.passages.map(passageRow));
     else list.textContent = 'Nothing since the hub started';
 }
 
 let listening = false;
+let soon;    // the next refresh while a command is on its way
 
 function showListening(on) {
     const button = document.getElementById('listen-button');
@@ -128,18 +246,20 @@ function showStatus(s) {
     showListening(s.listening);
     setText('firmware', s.firmware);
     setText('time', s.time ?? 'waiting for NTP');
-    setText('session', s.session
-        ? `${s.session.id} - ${s.session.verified ? 'key verified' : 'key not verified yet'}`
-        : 'waiting for the flap');
-    setText('flap-clock', flapClockText(s.flap_clock));
-    setText('lock-mode', s.lock_mode);
+    setText('session', sessionText(s.session, s.command_key));
+    setText('flap-clock', flapClockText(s.flap_clock, s.command_key));
+    setText('command-key', commandKeyText(s.command_key));
     setText('command-status', s.command_status);
     setText('battery', s.battery ? `${s.battery.volts.toFixed(2)} V (${s.battery.pct} %)` : 'waiting');
     setText('last-event', s.last_event);
-    const pets = document.getElementById('pets');
-    if (s.pets.length) pets.replaceChildren(...s.pets.map(petLine));
-    else pets.textContent = 'No pet configured';
-    showNewChips(s.new_chips);
+    showPets(s);
+    showControls(s);
+    // a command is confirmed within seconds
+    clearTimeout(soon);
+    if (s.command_status.startsWith('sending')) soon = setTimeout(refreshStatus, 3000);
+    showChips('new-chips', s.new_chips, 'New chip');
+    showChips('ignored-list', s.ignored_chips, 'Chip');
+    document.getElementById('ignored-chips').hidden = !s.ignored_chips.length;
     showPassages(s);
     showCalibration(s.calibration);
 }
@@ -241,6 +361,26 @@ async function clearLog() {
 
 debug.addEventListener('toggle', refreshLog);
 document.getElementById('save-log').addEventListener('click', saveLog);
+document.getElementById('pets').addEventListener('submit', event => {
+    const name = event.target.elements.namedItem('name');
+    if (name && !name.value.trim()
+        && !confirm(`Forget ${event.submitter.dataset.pet}: its name, chip and position? Its chip is then `
+            + 'ignored: reading the flap no longer adds it, and Ignored chips can add it back.')) {
+        event.preventDefault();
+    }
+    const select = event.target.elements.access;
+    if ((select?.value === 'Keep Out' || select?.value === 'Locked')
+        && !confirm(`${select.value} for ${event.submitter.dataset.pet}: it may be shut outside. Continue?`)) {
+        event.preventDefault();
+    }
+});
+document.getElementById('lock-controls').addEventListener('submit', event => {
+    const mode = event.target.elements.lock.value;
+    if ((mode === 'Locked' || mode === 'Keep Out')
+        && !confirm(`${mode}: pets outside will not be able to come in. Continue?`)) {
+        event.preventDefault();
+    }
+});
 document.getElementById('clear-log').addEventListener('click', clearLog);
 document.getElementById('listen').addEventListener('submit', event => {
     if (listening && !confirm('Is the other hub unplugged? This one will answer the flap again.')) {
@@ -248,7 +388,7 @@ document.getElementById('listen').addEventListener('submit', event => {
     }
 });
 document.getElementById('reset-calibration').addEventListener('submit', event => {
-    if (!confirm('Forget every chip name and direction?')) event.preventDefault();
+    if (!confirm('Forget every direction told, and how the chip numbers are read?')) event.preventDefault();
 });
 refreshStatus();
 setInterval(refreshStatus, 10000);

@@ -1,0 +1,340 @@
+// Host unit tests for src/record.c.
+//
+//   gcc -std=gnu11 -Wall -Wextra -Werror -I src src/record.c test/test_record.c -o test_record && ./test_record
+#include "record.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __func__, __LINE__, #c); exit(1); } } while (0)
+
+#define UTC 1796042520LL    // 2026-11-30 12:42:00
+
+static const uint8_t HDR[2] = { 0x3a, 0xc5 };    // session, as the flap sends it
+static const uint8_t CHIP[REC_TARGET_LEN] = { 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x00, 0x03 };
+
+static uint8_t stream(int i) { return (uint8_t)(0x5b + i * 29); }
+
+// Enciphers the plain bytes 4.. of a frame and ends it with its checksum.
+static void seal(uint8_t *b, size_t n, const uint8_t *plain, bool from_hub)
+{
+    uint8_t x = 0xb9;
+    for (size_t i = 4; i < n - 1; i++) {
+        if (i != 5) x ^= plain[i];
+    }
+    b[0] = 0x01;
+    b[1] = 0x44;
+    b[2] = from_hub ? HDR[0] ^ 0x07 : HDR[0];
+    b[3] = HDR[1];
+    for (size_t i = 4; i < n; i++) b[i] = (uint8_t)((i == n - 1 ? x : plain[i]) ^ stream((int)i));
+}
+
+static void setting(uint8_t b[25], const uint8_t *target, uint8_t value, uint8_t place, uint8_t end,
+                    unsigned number, int64_t made)
+{
+    uint8_t p[25] = { [4] = 23, [5] = 0x91, [6] = 0x11, [8] = (uint8_t)number, [9] = (uint8_t)(number >> 8) };
+    rec_pack_time(made, p + 10);
+    memcpy(p + 14, target, REC_TARGET_LEN);
+    p[21] = value;
+    p[22] = place;
+    p[23] = end;
+    seal(b, 25, p, true);
+}
+
+// The report of the flap: the record of the setting, then others the module ignores.
+static void report(uint8_t b[69], const uint8_t *target, uint8_t value, uint8_t place, unsigned number, int64_t made)
+{
+    uint8_t p[69];
+    for (int i = 0; i < 69; i++) p[i] = (uint8_t)(i * 7);
+    p[4] = 67;
+    p[5] = 0x91;
+    p[6] = 18;
+    p[7] = 0x11;
+    p[8] = 0;
+    p[9] = (uint8_t)number;
+    p[10] = (uint8_t)(number >> 8);
+    rec_pack_time(made, p + 11);
+    memcpy(p + 15, target, REC_TARGET_LEN);
+    p[22] = value;
+    p[23] = place;
+    p[24] = 0;
+    seal(b, 69, p, false);
+}
+
+static void ack(uint8_t b[18], uint8_t type, unsigned number, int64_t made)
+{
+    uint8_t p[18] = { [4] = 16, [5] = 0x91, [8] = (uint8_t)number, [9] = (uint8_t)(number >> 8), [14] = type };
+    rec_pack_time(made, p + 10);
+    seal(b, 18, p, true);
+}
+
+// A change of the lock heard through another hub, as captured: setting, report, ack.
+typedef struct {
+    uint8_t s[25], r[69], a[18];
+} change_t;
+
+static change_t change(unsigned record, uint8_t acked, unsigned acked_number, int64_t at)
+{
+    change_t c;
+    setting(c.s, REC_FLAP, REC_KEEP_IN, 0, REC_FLAP_END, 0x0cea, at);
+    report(c.r, REC_FLAP, REC_KEEP_IN, 0, record, at - 8);    // the flap clock is a little late
+    ack(c.a, acked, acked_number, at + 7);
+    return c;
+}
+
+static bool hear(const change_t *c, int64_t at, int64_t report_delay, int64_t ack_delay, rec_key_t *key)
+{
+    rec_learn_t l = { 0 };
+    CHECK(!rec_hear_command(&l, c->s, 25, at + 3, key));
+    rec_hear_report(&l, c->r, 69, at + 3 + report_delay);
+    return rec_hear_command(&l, c->a, 18, at + 3 + report_delay + ack_delay, key);
+}
+
+static void check_key(const rec_key_t *key)
+{
+    CHECK(key->valid && !memcmp(key->hdr, HDR, 2) && key->number == 0x0cea);
+    CHECK(key->raw5 == (0x91 ^ stream(5)));
+    for (int i = 4; i < REC_KEY_LEN; i++) {
+        if (i != 5) CHECK(key->k[i] == stream(i));
+    }
+}
+
+static void test_pack_time(void)
+{
+    uint8_t t[4];
+    rec_pack_time(UTC, t);
+    const uint8_t noon[4] = { 0x80, 0xca, 0xfc, 0x6a };
+    CHECK(!memcmp(t, noon, 4));
+    rec_pack_time(1835481599, t);    // 2028-02-29 23:59:59
+    uint32_t v = (uint32_t)t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16 | (uint32_t)t[3] << 24;
+    CHECK(v == (28u << 26 | 2u << 22 | 29u << 17 | 23u << 12 | 59u << 6 | 59u));
+    rec_pack_time(1798761600, t);    // 2027-01-01 00:00:00
+    v = (uint32_t)t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16 | (uint32_t)t[3] << 24;
+    CHECK(v == (27u << 26 | 1u << 22 | 1u << 17));
+}
+
+static void test_key_learnt_from_a_change(void)
+{
+    // every second of a few minutes: the time has to be found from the command itself
+    for (int s = 0; s < 600; s += 7) {
+        change_t c = change(0x0154, 0x11, 0x0154, UTC + s);
+        rec_key_t key = { 0 };
+        CHECK(hear(&c, UTC + s, 5, 5, &key));
+        check_key(&key);
+    }
+    // the acknowledgement of the status record following that of the setting, across a carry
+    change_t c = change(0x01ff, 0x0d, 0x0200, UTC);
+    rec_key_t key = { 0 };
+    CHECK(hear(&c, UTC, 5, 5, &key));
+    check_key(&key);
+}
+
+static void test_no_key_from_frames_that_do_not_follow(void)
+{
+    rec_key_t key = { 0 };
+    change_t good = change(0x0154, 0x11, 0x0154, UTC);
+    CHECK(!hear(&good, UTC, 40, 5, &key));      // report long after the setting
+    CHECK(!hear(&good, UTC, 5, 300, &key));     // acknowledgement long after the report
+    CHECK(!hear(&good, UTC + 900, 5, 5, &key)); // clock a quarter of an hour off
+    change_t movement = change(0x0154, 0x13, 0x0154, UTC);
+    CHECK(!hear(&movement, UTC, 5, 5, &key));   // acknowledgement of a movement
+    change_t damaged = good;
+    damaged.s[18] ^= 0x10;
+    CHECK(!hear(&damaged, UTC, 5, 5, &key));
+    damaged = good;
+    damaged.a[12] ^= 0x01;
+    CHECK(!hear(&damaged, UTC, 5, 5, &key));
+    damaged = good;
+    damaged.a[3] ^= 1;                          // another session
+    CHECK(!hear(&damaged, UTC, 5, 5, &key));
+    damaged = good;
+    damaged.r[2] ^= 1;
+    CHECK(!hear(&damaged, UTC, 5, 5, &key));
+    CHECK(!key.valid);
+
+    // a second change made before the flap has reported the first one: its report must not
+    // be taken for that of the second
+    uint8_t second[25];
+    const uint8_t values[] = { REC_UNLOCKED, REC_KEEP_OUT };
+    for (int i = 0; i < 2; i++) {
+        setting(second, REC_FLAP, values[i], 0, REC_FLAP_END, 0x0ceb, UTC + 2);
+        rec_learn_t quick = { 0 };
+        rec_hear_command(&quick, second, 25, UTC + 5, &key);
+        rec_hear_report(&quick, good.r, 69, UTC + 6);
+        CHECK(!rec_hear_command(&quick, good.a, 18, UTC + 10, &key));
+    }
+    // nor for the same chip kept indoors, then let out
+    change_t chip = good;
+    setting(chip.s, CHIP, REC_OUTDOOR, 6, 0, 0x0ceb, UTC);
+    report(chip.r, CHIP, REC_INDOOR, 6, 0x0154, UTC - 8);
+    CHECK(!hear(&chip, UTC, 5, 5, &key) && !key.valid);
+    report(chip.r, CHIP, REC_OUTDOOR, 6, 0x0154, UTC - 8);
+    CHECK(hear(&chip, UTC, 5, 5, &key));
+    key.valid = 0;
+
+    // a report heard before the setting does not count
+    rec_learn_t l = { 0 };
+    rec_hear_report(&l, good.r, 69, UTC);
+    rec_hear_command(&l, good.s, 25, UTC + 3, &key);
+    CHECK(!rec_hear_command(&l, good.a, 18, UTC + 10, &key));
+}
+
+static void test_other_reports_in_between(void)
+{
+    change_t c = change(0x0154, 0x11, 0x0154, UTC);
+    uint8_t other[38] = { 0x01, 0, HDR[0], HDR[1], 9, 9, 9 };
+    rec_learn_t l = { 0 };
+    rec_key_t key = { 0 };
+    rec_hear_command(&l, c.s, 25, UTC + 3, &key);
+    rec_hear_report(&l, c.r, 69, UTC + 8);
+    rec_hear_report(&l, other, sizeof other, UTC + 9);
+    CHECK(rec_hear_command(&l, c.a, 18, UTC + 10, &key));
+    check_key(&key);
+}
+
+static void test_read_and_build(void)
+{
+    change_t c = change(0x0154, 0x11, 0x0154, UTC);
+    rec_key_t key = { 0 };
+    CHECK(hear(&c, UTC, 5, 5, &key));
+    rec_setting_t s;
+    CHECK(rec_read_command(&key, c.s, 25, &s));
+    CHECK(!memcmp(s.target, REC_FLAP, 7) && s.value == REC_KEEP_IN && !s.place && s.end == REC_FLAP_END);
+    CHECK(s.number == 0x0cea);
+    CHECK(rec_read_report(&key, c.r, 69, &s));
+    CHECK(!memcmp(s.target, REC_FLAP, 7) && s.value == REC_KEEP_IN && s.number == 0x0154);
+    CHECK(!rec_read_command(&key, c.r, 69, &s) && !rec_read_report(&key, c.s, 25, &s));
+    CHECK(!rec_read_report(&key, c.r, 68, &s));     // not the length it says
+
+    // a command built for a chip is the one the other hub would send
+    uint8_t expected[25], built[25];
+    setting(expected, CHIP, REC_INDOOR, 6, 0, 0x0ceb, UTC + 100);
+    rec_setting_t indoor = { .value = REC_INDOOR, .place = 6, .number = 0x0ceb };
+    memcpy(indoor.target, CHIP, 7);
+    rec_build(&key, &indoor, UTC + 100, built);
+    CHECK(built[1] == 0 && built[0] == 1 && !memcmp(built + 2, expected + 2, 23));
+    CHECK(rec_read_command(&key, built, 25, &s) && !memcmp(s.target, CHIP, 7) && s.place == 6);
+
+    key.hdr[1] ^= 1;
+    CHECK(!rec_read_command(&key, c.s, 25, &s) && !rec_read_report(&key, c.r, 69, &s));
+    key.hdr[1] ^= 1;
+    key.valid = 0;
+    CHECK(!rec_read_command(&key, c.s, 25, &s));
+}
+
+static void test_list_request_answer_and_ack(void)
+{
+    change_t c = change(0x0154, 0x11, 0x0154, UTC);
+    rec_key_t key = { 0 };
+    CHECK(hear(&c, UTC, 5, 5, &key));
+
+    uint8_t expected[18], built[18];
+    ack(expected, 0x11, 0x0184, UTC + 50);
+    rec_build_ack(&key, 0x0184, UTC + 50, built);
+    CHECK(built[1] == 0 && !memcmp(built + 2, expected + 2, 16));
+    uint8_t p[18] = { [4] = 16, [5] = 0x91, [6] = 0x01, [8] = 0xf8, [9] = 0x0c, [14] = 0x11, [16] = 0xff };
+    rec_pack_time(UTC + 60, p + 10);
+    seal(expected, 18, p, true);
+    rec_build_list_request(&key, 0x0cf8, UTC + 60, built);
+    CHECK(built[1] == 0 && !memcmp(built + 2, expected + 2, 16));
+
+    uint8_t a[38], plain[38] = { [4] = 36, [5] = 0x91, [6] = 11, [9] = 0xf8, [10] = 0x0c, [15] = 0x01,
+                                 [18] = 18, [19] = 0x11, [21] = 0x83, [22] = 0x01 };
+    seal(a, 38, plain, false);
+    uint16_t record = 0;
+    CHECK(rec_read_answer(&key, a, 38, 0x0cf8, &record) && record == 0x0183);
+    CHECK(!rec_read_answer(&key, a, 38, 0x0cf9, &record) && !rec_read_answer(&key, a, 37, 0x0cf8, &record));
+    uint8_t bare[19], q[19] = { [4] = 17, [5] = 0x91, [6] = 11, [9] = 0xfd, [10] = 0x0c, [15] = 0x11 };
+    seal(bare, 19, q, false);
+    CHECK(rec_read_ack(&key, bare, 19, 0x0cfd) && !rec_read_ack(&key, bare, 19, 0x0cfc));
+    CHECK(!rec_read_ack(&key, bare, 18, 0x0cfd) && !rec_read_ack(&key, a, 38, 0x0cf8));
+    q[15] = 0x01;       // acknowledges a request, not a setting
+    seal(bare, 19, q, false);
+    CHECK(!rec_read_ack(&key, bare, 19, 0x0cfd));
+    CHECK(rec_report_type(&key, a, 38) == 0x00);
+    CHECK(rec_report_type(&key, c.r, 69) == 0x11);
+
+    uint8_t move[38], m[38] = { [4] = 36, [5] = 0x91, [6] = 30, [7] = REC_PASSAGE };
+    seal(move, 38, m, false);
+    CHECK(rec_report_type(&key, move, 38) == REC_PASSAGE);
+    CHECK(rec_report_type(&key, move, 37) == -1);       // not the length it says
+    move[3] ^= 1;
+    CHECK(rec_report_type(&key, move, 38) == -1);       // another session
+    key.valid = 0;
+    CHECK(!rec_read_answer(&key, a, 38, 0x0cf8, &record) && rec_report_type(&key, a, 38) == -1);
+}
+
+static void test_direction_and_battery(void)
+{
+    change_t c = change(0x0154, 0x11, 0x0154, UTC);
+    rec_key_t key = { 0 };
+    CHECK(hear(&c, UTC, 5, 5, &key));
+
+    uint8_t move[38], m[38] = { [4] = 36, [5] = 0x91, [6] = 30, [7] = REC_PASSAGE };
+    seal(move, 38, m, false);
+    CHECK(rec_read_direction(&key, move, 38) == REC_WENT_OUT);
+    m[23] = m[24] = 1;
+    seal(move, 38, m, false);
+    CHECK(rec_read_direction(&key, move, 38) == REC_CAME_IN);
+    m[23] = 2;
+    m[24] = 0;
+    seal(move, 38, m, false);
+    CHECK(rec_read_direction(&key, move, 38) == 0x0200);
+    CHECK(rec_read_direction(&key, move, 37) == -1);        // not the length it says
+    CHECK(rec_read_direction(&key, c.r, 69) == -1);         // a setting
+    m[7] = 0x0d;                                            // the state of the flap
+    seal(move, 38, m, false);
+    CHECK(rec_read_direction(&key, move, 38) == -1);
+
+    // 6126 mV, then the record of another type the module ignores
+    uint8_t power[57], p[57] = { [4] = 55, [5] = 0x91, [6] = 24, [7] = 0x0c, [15] = 0xee, [16] = 0x17,
+                                 [31] = 24, [32] = 0x10 };
+    seal(power, 57, p, false);
+    uint16_t millivolts = 0;
+    CHECK(rec_read_battery(&key, power, 57, &millivolts) && millivolts == 6126);
+    CHECK(!rec_read_battery(&key, power, 56, &millivolts) && rec_read_direction(&key, power, 57) == -1);
+    CHECK(!rec_read_battery(&key, move, 38, &millivolts));
+    p[17] = 1;                                              // no battery gives such a voltage
+    seal(power, 57, p, false);
+    CHECK(!rec_read_battery(&key, power, 57, &millivolts));
+    p[17] = 0;
+    seal(power, 57, p, false);
+    power[3] ^= 1;                                          // another session
+    CHECK(!rec_read_battery(&key, power, 57, &millivolts));
+    power[3] ^= 1;
+    key.valid = 0;
+    CHECK(!rec_read_battery(&key, power, 57, &millivolts) && millivolts == 6126);
+}
+
+static void test_garbage_is_safe(void)
+{
+    rec_learn_t l = { 0 };
+    rec_key_t key = { 0 };
+    uint8_t b[127];
+    srand(1);
+    for (int i = 0; i < 200000; i++) {
+        size_t n = i & 1 ? (i & 2 ? 25 : 18) : (size_t)(rand() % (int)sizeof b);
+        for (size_t j = 0; j < sizeof b; j++) b[j] = (uint8_t)rand();
+        b[0] = 0x01;
+        b[2] = i & 1 ? HDR[0] ^ 0x07 : HDR[0];
+        b[3] = HDR[1];
+        if (i & 1) CHECK(!rec_hear_command(&l, b, n, UTC + i % 60, &key));
+        else rec_hear_report(&l, b, n, UTC + i % 60);
+    }
+    CHECK(!key.valid);
+}
+
+int main(void)
+{
+    test_pack_time();
+    test_key_learnt_from_a_change();
+    test_no_key_from_frames_that_do_not_follow();
+    test_other_reports_in_between();
+    test_read_and_build();
+    test_list_request_answer_and_ack();
+    test_direction_and_battery();
+    test_garbage_is_safe();
+    printf("All record tests passed\n");
+    return 0;
+}

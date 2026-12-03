@@ -1,0 +1,323 @@
+#include "record.h"
+
+#include <string.h>
+
+// record types
+#define TYPE_ACK      0x00
+#define TYPE_BATTERY  0x0c
+#define TYPE_STATUS   0x0d
+#define TYPE_SETTING  0x11
+#define TYPE_REQUEST  0x01
+
+// lengths of the records of a report: an acknowledgement, a battery, a passage or state
+#define ACK_RECORD     11
+#define BATTERY_RECORD 24
+#define LONG_RECORD    30
+// plausible voltages of the four cells of a flap, in millivolts
+#define BATTERY_MIN    1000
+#define BATTERY_MAX    10000
+
+// a record of a setting in a report: the length of the bytes after it, then the same as a
+// command, the first one starting at byte 6
+#define RECORD_LEN    18
+// XOR of the plain bytes 4..end of a command, byte 5 left out
+#define CHECK         0xb9
+// a command is made a few seconds before it is heard; the clocks may differ a little
+#define TIME_BEFORE   30
+#define TIME_AFTER    5
+// the flap reports a setting at its next check-in, and the hub acknowledges it at once
+#define STEP_MAX      20
+
+const uint8_t REC_FLAP[REC_TARGET_LEN] = { 0, 0, 0, 0, 0, 0, 0x07 };
+
+void rec_pack_time(int64_t utc, uint8_t out[4])
+{
+    int64_t days = utc / 86400, rest = utc % 86400;
+    // civil date from the days since 1970 (Howard Hinnant's algorithm)
+    int64_t z = days + 719468;
+    int64_t era = z / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned day = doy - (153 * mp + 2) / 5 + 1;
+    unsigned month = mp < 10 ? mp + 3 : mp - 9;
+    unsigned year = (unsigned)(yoe + era * 400) + (month <= 2);
+    uint32_t v = (uint32_t)((year - 2000) & 63) << 26 | (uint32_t)month << 22 | (uint32_t)day << 17 |
+                 (uint32_t)(rest / 3600) << 12 | (uint32_t)(rest / 60 % 60) << 6 | (uint32_t)(rest % 60);
+    for (int i = 0; i < 4; i++) out[i] = (uint8_t)(v >> (8 * i));
+}
+
+static bool checks(const uint8_t *b, size_t n, const uint8_t k[REC_KEY_LEN])
+{
+    uint8_t x = 0;
+    for (size_t i = 4; i < n; i++) {
+        if (i != 5) x ^= b[i] ^ k[i];
+    }
+    return x == CHECK;
+}
+
+static bool is_command(const uint8_t *b, size_t n)
+{
+    return (n == REC_SETTING_LEN || n == REC_ACK_LEN) && b[0] == 0x01;
+}
+
+// A command of a hub gives the first byte of the session XORed with 07.
+static bool same_session(const uint8_t *command, const uint8_t *report)
+{
+    return (command[2] ^ 0x07) == report[2] && command[3] == report[3];
+}
+
+// Finds the time of a command heard at utc from its lowest byte (minute and second).
+static bool find_time(uint8_t low, int64_t utc, uint8_t out[4], int64_t *made)
+{
+    for (int d = 0; d <= TIME_BEFORE; d++) {
+        // the usual delay first, then further from it on either side
+        const int delays[2] = { 3 + d, 3 - d };
+        for (int i = 0; i < 2; i++) {
+            if (delays[i] < -TIME_AFTER || delays[i] > TIME_BEFORE) continue;
+            *made = utc - delays[i];
+            rec_pack_time(*made, out);
+            if (out[0] == low) return true;
+        }
+    }
+    return false;
+}
+
+// Whether a decoded setting command is one a hub sends. This tells a key solved with the
+// report of an earlier change of the same target, which the checksums let through.
+static bool makes_sense(const uint8_t *s, const uint8_t k[REC_KEY_LEN])
+{
+    uint8_t p[REC_SETTING_LEN];
+    for (int i = 14; i < REC_SETTING_LEN - 1; i++) p[i] = s[i] ^ k[i];
+    if (!memcmp(p + 14, REC_FLAP, REC_TARGET_LEN)) {
+        return !p[22] && p[23] == REC_FLAP_END && p[21] >= REC_KEEP_IN && p[21] <= REC_UNLOCKED;
+    }
+    return !p[23] && p[21] >= REC_OUTDOOR && p[21] <= REC_KEEP_OUT;
+}
+
+// Solves the keystream from a setting command, the report of the flap answering it and the
+// command acknowledging a record of that report. Every guess is then checked against both
+// commands.
+static bool solve(const uint8_t *s, int64_t s_at, const uint8_t *r, int64_t r_at,
+                  const uint8_t *a, int64_t a_at, rec_key_t *key)
+{
+    // An acknowledgement of an older report would give a wrong key that the checks below may
+    // not tell: the three frames have to follow each other.
+    if (r_at < s_at || r_at - s_at > STEP_MAX || a_at < r_at || a_at - r_at > STEP_MAX) return false;
+    uint8_t k[REC_KEY_LEN] = { 0 };
+    k[4] = s[4] ^ (REC_SETTING_LEN - 2);
+    if ((a[4] ^ k[4]) != REC_ACK_LEN - 2) return false;
+    // an acknowledgement: type 0, a zero, number and time, the acknowledged type, two zeros
+    k[6] = a[6] ^ TYPE_ACK;
+    k[7] = a[7];
+    k[15] = a[15];
+    k[16] = a[16];
+    if ((s[6] ^ k[6]) != TYPE_SETTING || s[7] != k[7]) return false;
+    // the report starts with the record of the setting, one byte further
+    if ((r[6] ^ k[6]) != RECORD_LEN || (r[7] ^ k[7]) != TYPE_SETTING) return false;
+    k[8] = r[8];
+    uint8_t date[4];
+    rec_pack_time(r_at, date);
+    k[14] = r[14] ^ date[3];
+    // The acknowledgement repeats the number of the record it answers: that of the setting,
+    // or the next one, of the status following it.
+    uint8_t acked = a[14] ^ k[14];
+    if (acked != TYPE_SETTING && acked != TYPE_STATUS) return false;
+    unsigned next = acked == TYPE_STATUS;
+    k[9] = r[9] ^ (uint8_t)((a[8] ^ k[8]) - next);
+    unsigned number = (unsigned)((a[9] ^ k[9]) << 8 | (a[8] ^ k[8])) - next;
+    k[10] = r[10] ^ (uint8_t)(number >> 8);
+    uint8_t t[4];
+    int64_t s_made, a_made;
+    if (!find_time(s[10] ^ k[10], s_at, t, &s_made)) return false;
+    for (int i = 11; i <= 13; i++) k[i] = s[i] ^ t[i - 10];
+    for (int i = 16; i < 23; i++) k[i + 1] = r[i + 1] ^ s[i] ^ k[i];
+    k[24] = r[24];      // the report ends the record with a zero, whatever the command did
+    if (!checks(s, REC_SETTING_LEN, k) || !checks(a, REC_ACK_LEN, k) || !makes_sense(s, k)) return false;
+    // the acknowledgement has a time of its own, after that of the setting
+    for (int i = 0; i < 4; i++) t[i] = a[10 + i] ^ k[10 + i];
+    uint8_t found[4];
+    if (!find_time(t[0], a_at, found, &a_made) || memcmp(t, found, 4) || a_made < s_made) return false;
+
+    memset(key, 0, sizeof *key);
+    key->valid = 1;
+    memcpy(key->hdr, r + 2, 2);
+    key->raw5 = s[5];
+    memcpy(key->k, k, sizeof k);
+    key->number = (uint16_t)((s[9] ^ k[9]) << 8 | (s[8] ^ k[8]));
+    return true;
+}
+
+void rec_hear_report(rec_learn_t *l, const uint8_t *b, size_t n, int64_t utc)
+{
+    if (n <= REC_SETTING_LEN || b[0] != 0x01 || !l->has_setting || !same_session(l->setting, b)) return;
+    unsigned i = l->next++ % REC_REPORTS;
+    memcpy(l->reports[i].b, b, REC_SETTING_LEN);
+    l->reports[i].at = utc;
+    l->reports[i].used = true;
+}
+
+bool rec_hear_command(rec_learn_t *l, const uint8_t *b, size_t n, int64_t utc, rec_key_t *key)
+{
+    if (!is_command(b, n)) return false;
+    if (n == REC_SETTING_LEN) {
+        memset(l, 0, sizeof *l);
+        memcpy(l->setting, b, REC_SETTING_LEN);
+        l->setting_at = utc;
+        l->has_setting = true;
+        return false;
+    }
+    if (!l->has_setting || b[2] != l->setting[2] || b[3] != l->setting[3]) return false;
+    for (int i = 0; i < REC_REPORTS; i++) {
+        if (l->reports[i].used && solve(l->setting, l->setting_at, l->reports[i].b, l->reports[i].at,
+                                        b, utc, key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool rec_read_command(const rec_key_t *key, const uint8_t *b, size_t n, rec_setting_t *out)
+{
+    if (!key->valid || n != REC_SETTING_LEN || b[0] != 0x01 || (b[2] ^ 0x07) != key->hdr[0] ||
+        b[3] != key->hdr[1]) {
+        return false;
+    }
+    uint8_t p[REC_SETTING_LEN];
+    for (int i = 4; i < REC_SETTING_LEN; i++) p[i] = b[i] ^ key->k[i];
+    if (p[4] != REC_SETTING_LEN - 2 || p[6] != TYPE_SETTING || p[7] || !checks(b, n, key->k)) return false;
+    memcpy(out->target, p + 14, REC_TARGET_LEN);
+    out->value = p[21];
+    out->place = p[22];
+    out->end = p[23];
+    out->number = (uint16_t)(p[9] << 8 | p[8]);
+    return true;
+}
+
+bool rec_read_report(const rec_key_t *key, const uint8_t *b, size_t n, rec_setting_t *out)
+{
+    // the key only covers the first record, which is enough
+    if (!key->valid || n <= REC_SETTING_LEN || n > 127 || b[0] != 0x01 || b[2] != key->hdr[0] ||
+        b[3] != key->hdr[1]) {
+        return false;
+    }
+    uint8_t p[REC_SETTING_LEN];
+    for (int i = 4; i < REC_SETTING_LEN; i++) p[i] = b[i] ^ key->k[i];
+    if (p[4] != (uint8_t)(n - 2) || p[6] != RECORD_LEN || p[7] != TYPE_SETTING || p[8]) return false;
+    memcpy(out->target, p + 15, REC_TARGET_LEN);
+    out->value = p[22];
+    out->place = p[23];
+    out->end = p[24];
+    out->number = (uint16_t)(p[10] << 8 | p[9]);
+    return true;
+}
+
+// A command of a hub: one record without its length, [type][0][number][time][data].
+static void build(const rec_key_t *key, uint8_t type, uint16_t number, int64_t utc, const uint8_t *data,
+                  size_t size, uint8_t *out)
+{
+    uint8_t p[REC_SETTING_LEN] = { 0 };
+    size_t n = 14 + size + 1;
+    p[4] = (uint8_t)(n - 2);
+    p[6] = type;
+    p[8] = (uint8_t)number;
+    p[9] = (uint8_t)(number >> 8);
+    rec_pack_time(utc, p + 10);
+    memcpy(p + 14, data, size);
+    uint8_t x = CHECK;
+    for (size_t i = 4; i < n - 1; i++) {
+        if (i != 5) x ^= p[i];
+    }
+    p[n - 1] = x;
+    out[0] = 0x01;
+    out[1] = 0;
+    out[2] = key->hdr[0] ^ 0x07;
+    out[3] = key->hdr[1];
+    for (size_t i = 4; i < n; i++) out[i] = p[i] ^ key->k[i];
+    out[5] = key->raw5;
+}
+
+void rec_build(const rec_key_t *key, const rec_setting_t *s, int64_t utc, uint8_t out[REC_SETTING_LEN])
+{
+    uint8_t data[REC_TARGET_LEN + 3];
+    memcpy(data, s->target, REC_TARGET_LEN);
+    data[REC_TARGET_LEN] = s->value;
+    data[REC_TARGET_LEN + 1] = s->place;
+    data[REC_TARGET_LEN + 2] = s->end;
+    build(key, TYPE_SETTING, s->number, utc, data, sizeof data, out);
+}
+
+void rec_build_list_request(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t out[REC_REQUEST_LEN])
+{
+    // the records of the settings, as PetHubLocal asks for them
+    const uint8_t data[3] = { TYPE_SETTING, 0x00, 0xff };
+    build(key, TYPE_REQUEST, number, utc, data, sizeof data, out);
+}
+
+void rec_build_ack(const rec_key_t *key, uint16_t record, int64_t utc, uint8_t out[REC_ACK_LEN])
+{
+    const uint8_t data[3] = { TYPE_SETTING, 0, 0 };
+    build(key, TYPE_ACK, record, utc, data, sizeof data, out);
+}
+
+// The plain bytes of the start of a report of the session, as far as the key goes.
+static bool open_report(const rec_key_t *key, const uint8_t *b, size_t n, uint8_t p[REC_KEY_LEN])
+{
+    if (!key->valid || n < 19 || n > 127 || b[0] != 0x01 || b[2] != key->hdr[0] || b[3] != key->hdr[1]) {
+        return false;
+    }
+    for (size_t i = 4; i < REC_KEY_LEN && i < n; i++) p[i] = b[i] ^ key->k[i];
+    return p[4] == (uint8_t)(n - 2);
+}
+
+bool rec_read_answer(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number, uint16_t *record)
+{
+    uint8_t p[REC_KEY_LEN] = { 0 };
+    // two records: the acknowledgement of the request, then bytes 18..36
+    if (n < 38 || !open_report(key, b, n, p)) return false;
+    if (p[6] != ACK_RECORD || p[7] != TYPE_ACK || p[8] || p[9] != (uint8_t)number ||
+        p[10] != (uint8_t)(number >> 8) || p[15] != TYPE_REQUEST) {
+        return false;
+    }
+    if (p[18] != RECORD_LEN || p[19] != TYPE_SETTING || p[20]) return false;
+    *record = (uint16_t)(p[22] << 8 | p[21]);
+    return true;
+}
+
+bool rec_read_ack(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number)
+{
+    uint8_t p[REC_KEY_LEN] = { 0 };
+    if (n != REC_BARE_ACK_LEN || !open_report(key, b, n, p)) return false;
+    return p[6] == ACK_RECORD && p[7] == TYPE_ACK && !p[8] && p[9] == (uint8_t)number &&
+           p[10] == (uint8_t)(number >> 8) && p[15] == TYPE_SETTING;
+}
+
+int rec_report_type(const rec_key_t *key, const uint8_t *b, size_t n)
+{
+    uint8_t p[REC_KEY_LEN] = { 0 };
+    if (!open_report(key, b, n, p) || p[8]) return -1;
+    if (p[6] != ACK_RECORD && p[6] != RECORD_LEN && p[6] != LONG_RECORD) return -1;
+    return p[7];
+}
+
+int rec_read_direction(const rec_key_t *key, const uint8_t *b, size_t n)
+{
+    uint8_t p[REC_KEY_LEN] = { 0 };
+    // header, a whole record and the checksum
+    if (n < 6 + 1 + LONG_RECORD + 1 || !open_report(key, b, n, p)) return -1;
+    if (p[6] != LONG_RECORD || p[7] != REC_PASSAGE || p[8]) return -1;
+    return p[23] << 8 | p[24];
+}
+
+bool rec_read_battery(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t *millivolts)
+{
+    uint8_t p[REC_KEY_LEN] = { 0 };
+    if (n < 6 + 1 + BATTERY_RECORD + 1 || !open_report(key, b, n, p)) return false;
+    if (p[6] != BATTERY_RECORD || p[7] != TYPE_BATTERY || p[8]) return false;
+    // 4 bytes, little endian
+    uint32_t value = (uint32_t)p[15] | (uint32_t)p[16] << 8 | (uint32_t)p[17] << 16 | (uint32_t)p[18] << 24;
+    if (value < BATTERY_MIN || value > BATTERY_MAX) return false;
+    *millivolts = (uint16_t)value;
+    return true;
+}

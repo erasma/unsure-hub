@@ -12,6 +12,19 @@
 #define KEYS_SOLVE10 (KEYS_4_9 | BIT_(11))
 #define KEYS_4_11    (KEYS_SOLVE10 | BIT_(10))
 
+// A long report is a 6 byte header, records of 31 bytes and a checksum. Offsets within a
+// record: 3..8 counter and time, 17..18 direction, 19..24 chip.
+#define LONG_HEADER 6
+#define LONG_RECORD 31
+
+// states saved before the records or the hub curfew have the size up to them
+_Static_assert(offsetof(flap_state_t, records) == offsetof(flap_state_t, chip_key) + sizeof(flap_chip_key_t),
+               "the stored state changed");
+_Static_assert(offsetof(flap_state_t, hub_curfew) ==
+               offsetof(flap_state_t, records) + sizeof((flap_state_t){ 0 }.records),
+               "the stored state changed");
+_Static_assert(sizeof(flap_state_t) == offsetof(flap_state_t, hub_curfew) + 4, "the stored state changed");
+
 static const char *LOCK_NAMES[FLAP_LOCK_COUNT] = { "Unlocked", "Keep In", "Keep Out", "Locked", "Curfew" };
 
 static void flog(flap_t *f, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -30,6 +43,9 @@ static void publish(flap_t *f, flap_pub_t what, int slot)
 {
     if (f->ops.publish) f->ops.publish(f->ops.ctx, what, slot);
 }
+
+static int slot_of_number(const flap_t *f, const uint8_t number[FLAP_CHIP_LEN]);
+static void set_number(flap_t *f, int slot, const uint8_t number[FLAP_CHIP_LEN]);
 
 // ---- names, formatting and parsing ----
 
@@ -58,7 +74,8 @@ const char *flap_dir_name(int dir)
     case FLAP_DIR_IN:        return "in";
     case FLAP_DIR_OUT:       return "out";
     case FLAP_DIR_TRIED_OUT: return "tried to go out";
-    default:                 return "looked in";
+    case FLAP_DIR_LOOKED_IN: return "looked in";
+    default:                 return "did not go through";
     }
 }
 
@@ -81,7 +98,8 @@ int flap_location_from_name(const char *name)
 bool flap_pet_known(const flap_t *f, int slot)
 {
     return slot >= 1 && slot <= FLAP_MAX_PETS &&
-           (f->cfg.pets[slot - 1][0] || f->st.location[slot - 1] != FLAP_LOC_UNKNOWN);
+           (f->cfg.pets[slot - 1][0] || (f->cfg.numbered & BIT_(slot - 1)) ||
+            f->st.location[slot - 1] != FLAP_LOC_UNKNOWN);
 }
 
 void flap_pet_name(const flap_t *f, int slot, char *out, size_t len)
@@ -91,12 +109,59 @@ void flap_pet_name(const flap_t *f, int slot, char *out, size_t len)
     else snprintf(out, len, "Pet %d", slot);
 }
 
+static int ignored_index(const flap_cfg_t *cfg, const uint8_t number[FLAP_CHIP_LEN])
+{
+    for (int i = 0; i < cfg->ignored_count; i++) {
+        if (!memcmp(cfg->ignored[i], number, FLAP_CHIP_LEN)) return i;
+    }
+    return -1;
+}
+
+// Adds a chip to the ignored ones, the oldest giving way when they are too many.
+static void ignore_chip(flap_cfg_t *cfg, const uint8_t number[FLAP_CHIP_LEN])
+{
+    if (ignored_index(cfg, number) >= 0) return;
+    if (cfg->ignored_count == FLAP_MAX_IGNORED) {
+        memmove(cfg->ignored[0], cfg->ignored[1], sizeof cfg->ignored - sizeof cfg->ignored[0]);
+        cfg->ignored_count--;
+    }
+    memcpy(cfg->ignored[cfg->ignored_count++], number, FLAP_CHIP_LEN);
+}
+
+static void unignore_chip(flap_cfg_t *cfg, const uint8_t number[FLAP_CHIP_LEN])
+{
+    int i = ignored_index(cfg, number);
+    if (i < 0) return;
+    memmove(cfg->ignored[i], cfg->ignored[i + 1], (size_t)(cfg->ignored_count - i - 1) * FLAP_CHIP_LEN);
+    cfg->ignored_count--;
+    memset(cfg->ignored[cfg->ignored_count], 0, FLAP_CHIP_LEN);
+}
+
+// Forgets a pet: its name, chip number and location. Its chip is ignored from then on.
+static void erase_pet(flap_t *f, int slot)
+{
+    if (f->cfg.numbered & BIT_(slot - 1)) ignore_chip(&f->cfg, f->cfg.numbers[slot - 1]);
+    memset(f->cfg.pets[slot - 1], 0, FLAP_NAME_LEN);
+    f->cfg.numbered &= (uint8_t)~BIT_(slot - 1);
+    memset(f->cfg.numbers[slot - 1], 0, FLAP_CHIP_LEN);
+    f->st.location[slot - 1] = FLAP_LOC_UNKNOWN;
+    f->st.since[slot - 1][0] = '\0';
+    if (f->pending_pet == slot) f->pending_pet = 0;    // its access is no longer followed
+    f->dirty = true;
+}
+
 bool flap_rename_pet(flap_t *f, int slot, const char *name)
 {
     if (slot < 1 || slot > FLAP_MAX_PETS) return false;
     while (*name == ' ') name++;
     size_t n = strlen(name);
     while (n && name[n - 1] == ' ') n--;
+    if (!n) {
+        erase_pet(f, slot);
+        f->cfg_dirty = true;
+        flog(f, "Pet %d is forgotten", slot);
+        return true;
+    }
     if (n >= FLAP_NAME_LEN) return false;
     for (size_t i = 0; i < n; i++) {
         // the comma separates the entries of the stored pet list
@@ -107,6 +172,7 @@ bool flap_rename_pet(flap_t *f, int slot, const char *name)
     if (n == strlen(fallback) && !memcmp(name, fallback, n)) n = 0;
     memmove(f->cfg.pets[slot - 1], name, n);
     memset(f->cfg.pets[slot - 1] + n, 0, FLAP_NAME_LEN - n);
+    f->cfg_dirty = true;
     flog(f, "Pet %d is now named '%s'", slot, n ? f->cfg.pets[slot - 1] : fallback);
     return true;
 }
@@ -125,8 +191,8 @@ void flap_format_event(const flap_t *f, const flap_event_t *ev, char *out, size_
 {
     char base[64];
     if (ev->slot == 0) {
-        static const char *anon[] = { "A pet came in", "A pet went out", "A pet tried to go out", "A pet looked in" };
-        snprintf(base, sizeof base, "%s", anon[ev->dir & 3]);
+        snprintf(base, sizeof base, "A pet %s",
+                 ev->dir == FLAP_DIR_IN ? "came in" : ev->dir == FLAP_DIR_OUT ? "went out" : flap_dir_name(ev->dir));
     } else {
         char pet[FLAP_NAME_LEN];
         flap_pet_name(f, ev->slot, pet, sizeof pet);
@@ -136,18 +202,20 @@ void flap_format_event(const flap_t *f, const flap_event_t *ev, char *out, size_
     else snprintf(out, len, "%s", base);
 }
 
-double flap_battery_volts(uint8_t adc)
+double flap_battery_volts(const flap_t *f)
 {
-    // V = 2.1075 + adc * 0.0225, correctly rounded to 2 decimals
+    // a flap using records gives millivolts, another one V = 2.1075 + adc * 0.0225
+    double volts = f->st.battery_mv ? f->st.battery_mv / 1000.0 : 2.1075 + f->st.battery.adc * 0.0225;
+    // correctly rounded to 2 decimals
     char text[16];
-    snprintf(text, sizeof text, "%.2f", 2.1075 + adc * 0.0225);
+    snprintf(text, sizeof text, "%.2f", volts);
     return strtod(text, NULL);
 }
 
-int flap_battery_pct(uint8_t adc)
+int flap_battery_pct(const flap_t *f)
 {
     // 4.4 V = 0 %, 6.0 V = 100 %
-    double pct = nearbyint((flap_battery_volts(adc) - 4.4) / 1.6 * 100.0);
+    double pct = nearbyint((flap_battery_volts(f) - 4.4) / 1.6 * 100.0);
     return pct < 0 ? 0 : pct > 100 ? 100 : (int)pct;
 }
 
@@ -276,6 +344,38 @@ void flap_format_chips(const flap_cfg_t *cfg, char *out, size_t len)
     }
 }
 
+bool flap_parse_ignored(const char *spec, flap_cfg_t *cfg)
+{
+    memset(cfg->ignored, 0, sizeof cfg->ignored);
+    cfg->ignored_count = 0;
+    bool ok = true;
+    for (const char *p = spec; *p;) {
+        size_t n = strcspn(p, ",");
+        uint8_t number[FLAP_CHIP_LEN];
+        if (strspn(p, " ") >= n) {
+            // an empty entry
+        } else if (!parse_chip(p, n, number) || cfg->ignored_count == FLAP_MAX_IGNORED) {
+            ok = false;
+        } else {
+            ignore_chip(cfg, number);
+        }
+        p += n;
+        if (*p) p++;
+    }
+    return ok;
+}
+
+void flap_format_ignored(const flap_cfg_t *cfg, char *out, size_t len)
+{
+    size_t used = 0;
+    if (len) out[0] = '\0';
+    for (int i = 0; i < cfg->ignored_count && used < len; i++) {
+        char text[FLAP_CHIP_TEXT];
+        flap_format_chip(cfg->ignored[i], text);
+        used += (size_t)snprintf(out + used, len - used, "%s%s", used ? "," : "", text);
+    }
+}
+
 uint16_t flap_country_number(const char *alpha2)
 {
     static const struct { char code[3]; uint16_t number; } COUNTRIES[] = {
@@ -296,12 +396,28 @@ uint16_t flap_country_number(const char *alpha2)
 
 void flap_curfew_window(const flap_t *f, uint16_t *lock_min, uint16_t *unlock_min)
 {
-    *lock_min = f->st.curfew.valid ? f->st.curfew.lock_min : f->cfg.fallback_lock_min;
-    *unlock_min = f->st.curfew.valid ? f->st.curfew.unlock_min : f->cfg.fallback_unlock_min;
+    // the curfew of a flap using records is that of the hub, kept in the times of cfg
+    bool own = f->st.curfew.valid && !f->st.records.key.valid;
+    *lock_min = own ? f->st.curfew.lock_min : f->cfg.fallback_lock_min;
+    *unlock_min = own ? f->st.curfew.unlock_min : f->cfg.fallback_unlock_min;
+}
+
+void flap_set_curfew_times(flap_t *f, uint16_t lock_min, uint16_t unlock_min)
+{
+    if (lock_min >= 24 * 60 || unlock_min >= 24 * 60) return;
+    f->cfg.fallback_lock_min = lock_min;
+    f->cfg.fallback_unlock_min = unlock_min;
+    f->cfg_dirty = true;
+    f->curfew_retry_ms = 0;    // the hub curfew follows at once
+    flog(f, "CURFEW times %02u:%02u - %02u:%02u", lock_min / 60u, lock_min % 60u, unlock_min / 60u,
+         unlock_min % 60u);
+    publish(f, FLAP_PUB_ALL, 0);
 }
 
 bool flap_in_curfew(const flap_t *f, flap_time_t t)
 {
+    // a flap using records has no curfew but that of the hub
+    if (f->st.records.key.valid && !f->st.hub_curfew) return false;
     if (f->st.flap_curfew != FLAP_CURFEW_UNKNOWN) return f->st.flap_curfew == FLAP_CURFEW_LOCKED;
     if (!t.valid) return false;
     uint16_t lo, hi, now = (uint16_t)(t.hour * 60 + t.min);
@@ -310,6 +426,13 @@ bool flap_in_curfew(const flap_t *f, flap_time_t t)
 }
 
 // ---- init and session key ----
+
+bool flap_state_size_ok(size_t size)
+{
+    // the state only grows at its end: one size per earlier layout
+    return size == sizeof(flap_state_t) || size == offsetof(flap_state_t, hub_curfew) ||
+           size == offsetof(flap_state_t, records) || size == offsetof(flap_state_t, chip_key);
+}
 
 void flap_init(flap_t *f, const flap_cfg_t *cfg, const flap_ops_t *ops, const flap_state_t *saved)
 {
@@ -325,6 +448,7 @@ void flap_init(flap_t *f, const flap_cfg_t *cfg, const flap_ops_t *ops, const fl
     }
     f->last24_dir = -1;
     f->pending_target = -1;
+    f->curfew_sent = f->curfew_applied = -1;    // applied again after a restart
     snprintf(f->cmd_status, sizeof f->cmd_status, "idle");
 }
 
@@ -528,6 +652,560 @@ static void fail_cmd(flap_t *f, const char *reason, int target)
     publish(f, FLAP_PUB_LOCK, 0);
 }
 
+// Reports a command that was not sent: one already on its way keeps being followed.
+static void reject_cmd(flap_t *f, const char *reason, int target)
+{
+    int pending = f->pending_target;
+    fail_cmd(f, reason, target);
+    f->pending_target = pending;
+}
+
+// ---- settings of a flap using records ----
+
+#define NO_KEY "the flap has a new session: capture its key in listening mode"
+
+// The value of such a flap for a lock mode, 0 if it cannot be set to it yet.
+static uint8_t lock_value(int mode)
+{
+    switch (mode) {
+    case FLAP_LOCK_UNLOCKED: return REC_UNLOCKED;
+    case FLAP_LOCK_KEEP_IN:  return REC_KEEP_IN;
+    case FLAP_LOCK_KEEP_OUT: return REC_KEEP_OUT;
+    case FLAP_LOCK_LOCKED:   return REC_LOCKED;
+    default:                 return 0;
+    }
+}
+
+static int lock_of_value(uint8_t value)
+{
+    for (int mode = 0; mode < FLAP_LOCK_COUNT; mode++) {
+        if (value && lock_value(mode) == value) return mode;
+    }
+    return -1;
+}
+
+bool flap_command_key_ready(const flap_t *f)
+{
+    const rec_key_t *key = &f->st.records.key;
+    return key->valid && f->st.active >= 0 && !memcmp(f->st.sessions[f->st.active].hdr, key->hdr, 2);
+}
+
+static bool is_blank_number(const uint8_t *number)
+{
+    static const uint8_t none[FLAP_CHIP_LEN];
+    return !memcmp(number, none, FLAP_CHIP_LEN);
+}
+
+// The entry of the chip of a pet, NULL if the flap has not shown it.
+static const flap_access_t *access_of(const flap_t *f, int slot)
+{
+    if (slot < 1 || slot > FLAP_MAX_PETS || !(f->cfg.numbered & BIT_(slot - 1))) return NULL;
+    for (int i = 0; i < FLAP_MAX_PETS; i++) {
+        const flap_access_t *a = &f->st.records.chips[i];
+        // the target is the chip number followed by its type
+        if (a->access && !memcmp(a->target, f->cfg.numbers[slot - 1], FLAP_CHIP_LEN)) return a;
+    }
+    return NULL;
+}
+
+// the value of a setting for each access of a chip
+static const uint8_t ACCESS_VALUES[FLAP_ACCESS_COUNT] = { REC_OUTDOOR, REC_INDOOR, REC_KEEP_OUT, REC_LOCKED };
+
+static int access_of_value(uint8_t value)
+{
+    for (int access = 0; access < FLAP_ACCESS_COUNT; access++) {
+        if (ACCESS_VALUES[access] == value) return access;
+    }
+    return -1;
+}
+
+static const char *ACCESS_NAMES[FLAP_ACCESS_COUNT] = { "Unlocked", "Indoor only", "Keep Out", "Locked" };
+
+const char *flap_access_name(int access)
+{
+    return access >= 0 && access < FLAP_ACCESS_COUNT ? ACCESS_NAMES[access] : "unknown";
+}
+
+int flap_access_from_name(const char *name)
+{
+    for (int access = 0; access < FLAP_ACCESS_COUNT; access++) {
+        if (!strcmp(name, ACCESS_NAMES[access])) return access;
+    }
+    return -1;
+}
+
+int flap_pet_access(const flap_t *f, int slot)
+{
+    const flap_access_t *a = access_of(f, slot);
+    return a ? access_of_value(a->access) : -1;
+}
+
+// Remembers the place and the access of the chip of a setting.
+static void note_access(flap_t *f, const rec_setting_t *s)
+{
+    if (!memcmp(s->target, REC_FLAP, REC_TARGET_LEN) || access_of_value(s->value) < 0) return;
+    flap_access_t *entry = NULL;
+    for (int i = 0; i < FLAP_MAX_PETS; i++) {    // the entry of the chip, else a free one
+        flap_access_t *a = &f->st.records.chips[i];
+        if (a->access && !memcmp(a->target, s->target, REC_TARGET_LEN)) {
+            entry = a;
+            break;
+        }
+        if (!entry && !a->access) entry = a;
+    }
+    if (!entry) return;
+    memcpy(entry->target, s->target, REC_TARGET_LEN);
+    entry->place = s->place;
+    entry->access = s->value;
+    f->dirty = true;
+    int slot = slot_of_number(f, s->target);
+    if (slot) publish(f, FLAP_PUB_PET, slot);
+}
+
+// The name of the access a setting of that value gives.
+static const char *access_name(uint8_t value)
+{
+    return flap_access_name(access_of_value(value));
+}
+
+// Reports an access request which failed or cannot be sent.
+static void report_pet_failure(flap_t *f, int slot, uint8_t access, const char *reason)
+{
+    char pet[FLAP_NAME_LEN], target[FLAP_NAME_LEN + 16];
+    flap_pet_name(f, slot, pet, sizeof pet);
+    snprintf(target, sizeof target, "%s %s", pet, access_name(access));
+    snprintf(f->cmd_status, sizeof f->cmd_status, "failed: %s", reason);
+    flog(f, "ACCESS COMMAND FAILED (%s): %s", target, reason);
+    if (f->ops.command_failed) f->ops.command_failed(f->ops.ctx, target, reason);
+    publish(f, FLAP_PUB_LOCK, 0);
+    publish(f, FLAP_PUB_PET, slot);     // shows the access it still has
+}
+
+static void fail_pet(flap_t *f, const char *reason)
+{
+    int slot = f->pending_pet;
+    f->pending_pet = 0;
+    report_pet_failure(f, slot, f->pending_access, reason);
+}
+
+// ---- reading the memory of a flap using records ----
+
+// Acknowledges the record last received, once the radio is free.
+static void list_send_ack(flap_t *f)
+{
+    if (!f->list.ack_due || !f->utc || !flap_command_key_ready(f)) return;
+    uint8_t frame[REC_ACK_LEN];
+    rec_build_ack(&f->st.records.key, f->list.ack, f->utc, frame);
+    if (f->ops.send_record && f->ops.send_record(f->ops.ctx, frame, sizeof frame, true)) f->list.ack_due = false;
+}
+
+// Starts a reading. Returns why it cannot, or NULL.
+static const char *list_start(flap_t *f, int64_t now_ms)
+{
+    if (!flap_command_key_ready(f)) return "no command key for the session of the flap";
+    if (!f->utc) return "the clock is not synchronised";
+    if (f->pending_target >= 0 || f->pending_pet) return "another command is waiting";
+    rec_key_t *key = &f->st.records.key;
+    uint16_t number = (uint16_t)(key->number + 1);
+    uint8_t frame[REC_REQUEST_LEN];
+    rec_build_list_request(key, number, f->utc, frame);
+    if (!f->ops.send_record || !f->ops.send_record(f->ops.ctx, frame, sizeof frame, true)) {
+        return "another command is waiting";
+    }
+    key->number = number;
+    f->dirty = true;
+    f->list.wanted = false;
+    f->list.step = 1;
+    f->list.request = number;
+    f->list.ack_due = f->list.last = false;
+    f->list.chips = 0;
+    f->list.deadline_ms = now_ms + FLAP_LIST_STEP_MS;
+    snprintf(f->list.status, sizeof f->list.status, "reading");
+    flog(f, "CHIPS: reading the memory of the flap");
+    return NULL;
+}
+
+// A command of the user takes the radio: the reading starts again afterwards.
+static void list_interrupt(flap_t *f, int64_t now_ms)
+{
+    if (!f->list.step) return;
+    f->list.step = 0;
+    f->list.ack_due = false;
+    f->list.wanted = true;
+    f->list.next_ms = now_ms + FLAP_LIST_STEP_MS;
+    snprintf(f->list.status, sizeof f->list.status, "interrupted by a command, to be read again");
+}
+
+static void list_tick(flap_t *f, flap_time_t t, int64_t now_ms)
+{
+    if (!f->list.step) {
+        if (!f->list.wanted || now_ms < f->list.next_ms) return;
+        // silently tried again while it cannot start, e.g. in listening mode
+        if (list_start(f, now_ms)) f->list.next_ms = now_ms + FLAP_LIST_STEP_MS;
+        return;
+    }
+    list_send_ack(f);
+    bool done = f->list.last && !f->list.ack_due;
+    if (!done && now_ms < f->list.deadline_ms) return;
+    if (f->list.step == 2) {        // the last place, or the flap has nothing more to say
+        unsigned chips = 0;
+        for (uint32_t bits = f->list.chips; bits; bits &= bits - 1) chips++;
+        char at[16] = "";
+        if (t.valid) snprintf(at, sizeof at, " at %02u:%02u", t.hour % 100u, t.min % 100u);
+        snprintf(f->list.status, sizeof f->list.status, "%u chips read%s", chips, at);
+        f->list.tries = 0;
+    } else {
+        snprintf(f->list.status, sizeof f->list.status, "failed: no answer from the flap");
+        if (++f->list.tries < FLAP_LIST_TRIES) {
+            f->list.wanted = true;
+            f->list.next_ms = now_ms + FLAP_LIST_RETRY_MS;
+        }
+    }
+    f->list.step = 0;
+    f->list.ack_due = false;
+    flog(f, "CHIPS: %s", f->list.status);
+}
+
+// Adds a chip of the flap that no pet has, under the default name of a free slot, unless it
+// is that of a forgotten pet.
+static void add_chip_pet(flap_t *f, const uint8_t number[FLAP_CHIP_LEN], unsigned place)
+{
+    if (ignored_index(&f->cfg, number) >= 0) {
+        flog(f, "CHIPS: place %u holds an ignored chip", place);
+        return;
+    }
+    // a number which cannot be written in the configuration would not survive a restart
+    char text[FLAP_CHIP_TEXT];
+    uint8_t back[FLAP_CHIP_LEN];
+    flap_format_chip(number, text);
+    if (!parse_chip(text, strlen(text), back) || memcmp(back, number, FLAP_CHIP_LEN)) {
+        flog(f, "CHIPS: place %u holds a number which cannot be stored", place);
+        return;
+    }
+    for (int slot = 1; slot <= FLAP_MAX_PETS; slot++) {
+        if (flap_pet_known(f, slot)) continue;
+        set_number(f, slot, number);
+        flog(f, "CHIPS: new chip at place %u added as Pet %d", place, slot);
+        return;
+    }
+    flog(f, "CHIPS: no free pet for the chip at place %u", place);
+}
+
+// What a place of the memory holds: a chip and its access, or nothing.
+static void list_place(flap_t *f, const rec_setting_t *s)
+{
+    if (!s->place || s->place > REC_PLACES) return;
+    // whatever the place held before has left it
+    for (int i = 0; i < FLAP_MAX_PETS; i++) {
+        flap_access_t *a = &f->st.records.chips[i];
+        if (!a->access || a->place != s->place || !memcmp(a->target, s->target, REC_TARGET_LEN)) continue;
+        int slot = slot_of_number(f, a->target);
+        memset(a, 0, sizeof *a);
+        f->dirty = true;
+        if (slot) publish(f, FLAP_PUB_PET, slot);
+    }
+    if (!memcmp(s->target, REC_FLAP, REC_TARGET_LEN)) return;      // an empty place
+    uint8_t type = s->target[REC_TARGET_LEN - 1];
+    if ((type != 1 && type != 3) || access_of_value(s->value) < 0 || is_blank_number(s->target)) {
+        flog(f, "CHIPS: place %u is not understood", s->place);
+        return;
+    }
+    f->list.chips |= BIT_(s->place - 1);
+    if (!slot_of_number(f, s->target)) add_chip_pet(f, s->target, s->place);
+    note_access(f, s);
+    int slot = slot_of_number(f, s->target);
+    if (!slot) return;
+    char pet[FLAP_NAME_LEN];
+    flap_pet_name(f, slot, pet, sizeof pet);
+    flog(f, "CHIPS: place %u: %s, %s", s->place, pet, access_name(s->value));
+}
+
+// Whether a report of this length holds one record of the memory: alone, or followed by
+// those of passages made meanwhile. The reports of a change of setting have other lengths.
+static bool is_list_length(size_t n)
+{
+    return n >= REC_LIST_LEN && (n - REC_LIST_LEN) % LONG_RECORD == 0;
+}
+
+// True if the report belongs to the reading.
+static bool list_report(flap_t *f, const uint8_t *b, size_t n, int64_t now_ms)
+{
+    if (!f->list.step) return false;
+    const rec_key_t *key = &f->st.records.key;
+    rec_setting_t s;
+    uint16_t record;
+    if (rec_read_answer(key, b, n, f->list.request, &record)) {
+        f->list.step = 2;       // place 0, the flap itself, only needs to be acknowledged
+    } else if (f->list.step == 2 && is_list_length(n) && rec_read_report(key, b, n, &s) && !s.end) {
+        record = s.number;
+        list_place(f, &s);
+        if (s.place >= REC_PLACES) f->list.last = true;
+        // the key does not reach the records which follow
+        if (n > REC_LIST_LEN) flog(f, "CHIPS: a passage sent with place %u cannot be read", s.place);
+    } else {
+        return false;
+    }
+    f->list.ack = record;
+    f->list.ack_due = true;
+    f->list.deadline_ms = now_ms + FLAP_LIST_STEP_MS;
+    list_send_ack(f);
+    return true;
+}
+
+void flap_connected(flap_t *f, int64_t now_ms)
+{
+    if (!f->st.records.key.valid || f->list.step) return;    // another kind of flap
+    f->list.wanted = true;
+    f->list.tries = 0;
+    f->list.next_ms = now_ms + FLAP_LIST_WAIT_MS;
+}
+
+void flap_refuse_chips(flap_t *f, const char *reason)
+{
+    snprintf(f->list.status, sizeof f->list.status, "failed: %s", reason);
+    flog(f, "CHIPS: %s", f->list.status);
+}
+
+void flap_read_chips(flap_t *f, int64_t now_ms)
+{
+    if (f->list.step) return;       // already reading
+    f->list.tries = 0;
+    const char *why = list_start(f, now_ms);
+    if (why) flap_refuse_chips(f, why);
+}
+
+// Sends a setting with the key of the session. Returns why it cannot, or NULL.
+static const char *send_setting(flap_t *f, rec_setting_t *s, int64_t now_ms)
+{
+    if (!flap_command_key_ready(f)) return NO_KEY;
+    if (!f->utc) return "the clock is not synchronised";
+    if (f->pending_target >= 0 || f->pending_pet) return "another command is waiting";
+    rec_key_t *key = &f->st.records.key;
+    s->number = (uint16_t)(key->number + 1);
+    uint8_t frame[REC_SETTING_LEN];
+    rec_build(key, s, f->utc, frame);
+    if (!f->ops.send_record || !f->ops.send_record(f->ops.ctx, frame, sizeof frame, false)) {
+        return "another command is waiting";
+    }
+    list_interrupt(f, now_ms);
+    key->number = s->number;
+    f->dirty = true;
+    return NULL;
+}
+
+// Sends a lock mode to a flap using records. Returns why it cannot, or NULL.
+static const char *send_lock_setting(flap_t *f, int mode, int64_t now_ms)
+{
+    rec_setting_t s = { .value = lock_value(mode), .end = REC_FLAP_END };
+    memcpy(s.target, REC_FLAP, REC_TARGET_LEN);
+    const char *why = send_setting(f, &s, now_ms);
+    if (why) return why;
+    f->pending_target = mode;
+    f->pending_deadline_ms = now_ms + FLAP_CMD_TIMEOUT_MS;
+    snprintf(f->cmd_status, sizeof f->cmd_status, "sending %s", flap_lock_name(mode));
+    publish(f, FLAP_PUB_LOCK, 0);
+    return NULL;
+}
+
+bool flap_curfew_enabled(const flap_t *f)
+{
+    return f->st.records.key.valid ? f->st.hub_curfew != 0 : f->st.lock_mode == FLAP_LOCK_CURFEW;
+}
+
+int flap_reported_lock(const flap_t *f)
+{
+    return f->st.records.key.valid && f->st.hub_curfew ? FLAP_LOCK_CURFEW : f->st.lock_mode;
+}
+
+static void set_hub_curfew(flap_t *f, bool on)
+{
+    if (f->st.hub_curfew == on) return;
+    f->st.hub_curfew = on;
+    f->curfew_sent = f->curfew_applied = -1;
+    f->curfew_retry_ms = 0;
+    f->dirty = true;
+    flog(f, "CURFEW %s", on ? "on: applied by the hub" : "off");
+    publish(f, FLAP_PUB_ALL, 0);
+}
+
+void flap_request_curfew(flap_t *f, bool on, int64_t now_ms)
+{
+    if (!f->st.records.key.valid) {     // the flap keeps its own curfew
+        flap_request_lock(f, on ? FLAP_LOCK_CURFEW : FLAP_LOCK_UNLOCKED, now_ms);
+    } else if (!on) {
+        set_hub_curfew(f, false);
+        flap_request_lock(f, FLAP_LOCK_UNLOCKED, now_ms);
+    } else if (!flap_command_key_ready(f)) {
+        reject_cmd(f, NO_KEY, FLAP_LOCK_CURFEW);
+    } else {
+        snprintf(f->cmd_status, sizeof f->cmd_status, "curfew on");
+        set_hub_curfew(f, true);        // the next tick sends the lock mode of the moment
+        publish(f, FLAP_PUB_LOCK, 0);
+    }
+}
+
+// Keeps the flap in during the curfew times and unlocks it otherwise. Only the changes are
+// sent, and again until the flap confirms them.
+static void curfew_tick(flap_t *f, flap_time_t t, int64_t now_ms)
+{
+    if (!f->st.hub_curfew || !f->st.records.key.valid || !t.valid) return;
+    uint16_t lo, hi, now = (uint16_t)(t.hour * 60 + t.min);
+    flap_curfew_window(f, &lo, &hi);
+    bool inside = lo > hi ? (now >= lo || now < hi) : (now >= lo && now < hi);
+    int want = inside ? FLAP_LOCK_KEEP_IN : FLAP_LOCK_UNLOCKED;
+    if (want == f->curfew_applied || f->pending_target >= 0 || f->pending_pet) return;
+    if (want == f->curfew_sent && f->st.lock_mode == want) {
+        f->curfew_applied = want;
+        return;
+    }
+    if (now_ms < f->curfew_retry_ms) return;
+    f->curfew_retry_ms = now_ms + FLAP_CURFEW_RETRY_MS;
+    const char *why = send_lock_setting(f, want, now_ms);
+    if (why) {
+        flog(f, "CURFEW: cannot set %s: %s", flap_lock_name(want), why);
+    } else {
+        f->curfew_sent = want;
+        flog(f, "CURFEW: %s", flap_lock_name(want));
+    }
+}
+
+// A setting reported by the flap: what it is now set to.
+static void handle_setting_report(flap_t *f, const rec_setting_t *s)
+{
+    if (!memcmp(s->target, REC_FLAP, REC_TARGET_LEN)) {
+        if (s->place) return;       // an empty place of its memory, not its lock
+        int mode = lock_of_value(s->value);
+        if (mode < 0) {
+            flog(f, "LOCK MODE: value %02x is not known", s->value);
+            return;
+        }
+        f->st.lock_mode = (int8_t)mode;
+        f->dirty = true;
+        flog(f, "LOCK MODE -> %s", flap_lock_name(mode));
+        if (f->pending_target >= 0 && mode != f->pending_target) {
+            char reason[80];
+            snprintf(reason, sizeof reason, "flap reported %s instead of %s", flap_lock_name(mode),
+                     flap_lock_name(f->pending_target));
+            fail_cmd(f, reason, -1);
+            return;
+        }
+        f->pending_target = -1;
+        snprintf(f->cmd_status, sizeof f->cmd_status, "confirmed");
+        publish(f, FLAP_PUB_LOCK, 0);
+        return;
+    }
+    note_access(f, s);
+    int slot = slot_of_number(f, s->target);
+    if (!slot) return;
+    char pet[FLAP_NAME_LEN];
+    flap_pet_name(f, slot, pet, sizeof pet);
+    flog(f, "ACCESS: %s -> %s", pet, access_name(s->value));
+    if (f->pending_pet != slot) return;
+    if (s->value != f->pending_access) {
+        fail_pet(f, "the flap reported another access");
+        return;
+    }
+    f->pending_pet = 0;
+    snprintf(f->cmd_status, sizeof f->cmd_status, "confirmed");
+    publish(f, FLAP_PUB_LOCK, 0);
+}
+
+// A setting which changes nothing is only acknowledged. It is confirmed if the hub knew
+// the flap to be set so already; another answer than that is left to the timeout. True if
+// the report is the acknowledgement of the command in flight.
+static bool hear_bare_ack(flap_t *f, const uint8_t *b, size_t n)
+{
+    // the number of the key is that of the latest command sent: the one in flight
+    if ((f->pending_target < 0 && !f->pending_pet) ||
+        !rec_read_ack(&f->st.records.key, b, n, f->st.records.key.number)) {
+        return false;
+    }
+    if (f->pending_pet) {
+        const flap_access_t *a = access_of(f, f->pending_pet);
+        if (!a || a->access != f->pending_access) return true;
+        int slot = f->pending_pet;
+        f->pending_pet = 0;
+        flog(f, "ACCESS: unchanged, %s", access_name(a->access));
+        publish(f, FLAP_PUB_PET, slot);
+    } else {
+        if (f->st.lock_mode != f->pending_target) return true;
+        f->pending_target = -1;
+        flog(f, "LOCK MODE unchanged: %s", flap_lock_name(f->st.lock_mode));
+    }
+    snprintf(f->cmd_status, sizeof f->cmd_status, "confirmed");
+    publish(f, FLAP_PUB_LOCK, 0);
+    return true;
+}
+
+// True if the report gives a setting, which the current key can read.
+static bool hear_report(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
+{
+    if (t.valid) rec_hear_report(&f->learn, b, n, t.utc);
+    rec_setting_t s;
+    if (!rec_read_report(&f->st.records.key, b, n, &s)) return false;
+    handle_setting_report(f, &s);
+    return true;
+}
+
+void flap_hear_command(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
+{
+    if (!t.valid) return;
+    rec_key_t *current = &f->st.records.key, key;
+    rec_setting_t s;
+    if (rec_hear_command(&f->learn, b, n, t.utc, &key)) {
+        bool changed = !current->valid || memcmp(current->hdr, key.hdr, 2) ||
+                       memcmp(current->k, key.k, sizeof key.k);
+        // the numbers go on from the highest one heard or sent
+        if (current->valid && current->number > key.number) key.number = current->number;
+        *current = key;
+        f->dirty = true;
+        if (changed) flog(f, "Command key learnt for session %02x%02x", key.hdr[0], key.hdr[1]);
+        // the setting which taught it tells where the flap keeps its chip
+        if (rec_read_command(current, f->learn.setting, REC_SETTING_LEN, &s)) note_access(f, &s);
+        publish(f, FLAP_PUB_ALL, 0);
+    } else if (rec_read_command(current, b, n, &s)) {
+        if (s.number > current->number) current->number = s.number;
+        f->dirty = true;
+        note_access(f, &s);
+    }
+}
+
+void flap_refuse_access(flap_t *f, int slot, int access, const char *reason)
+{
+    if (!flap_pet_known(f, slot) || access < 0 || access >= FLAP_ACCESS_COUNT) return;
+    report_pet_failure(f, slot, ACCESS_VALUES[access], reason);
+}
+
+void flap_request_access(flap_t *f, int slot, int mode, int64_t now_ms)
+{
+    if (!flap_pet_known(f, slot) || mode < 0 || mode >= FLAP_ACCESS_COUNT) return;
+    uint8_t access = ACCESS_VALUES[mode];
+    if (f->pending_pet == slot && f->pending_access == access) return;    // already on its way
+    const flap_access_t *a = access_of(f, slot);
+    const char *why = NULL;
+    rec_setting_t s = { .value = access };
+    if (!f->st.records.key.valid) {
+        why = "no command key: capture it in listening mode";
+    } else if (!a) {
+        why = "the flap has not told where it keeps this chip";
+    } else {
+        memcpy(s.target, a->target, REC_TARGET_LEN);
+        s.place = a->place;
+        why = send_setting(f, &s, now_ms);
+    }
+    if (why) {
+        report_pet_failure(f, slot, access, why);
+        return;
+    }
+    f->pending_pet = slot;
+    f->pending_access = access;
+    f->pet_deadline_ms = now_ms + FLAP_CMD_TIMEOUT_MS;
+    char pet[FLAP_NAME_LEN];
+    flap_pet_name(f, slot, pet, sizeof pet);
+    snprintf(f->cmd_status, sizeof f->cmd_status, "sending %s %s", pet, access_name(access));
+    publish(f, FLAP_PUB_LOCK, 0);
+}
+
 // ---- flap clock synchronisation ----
 
 static void clock_abort(flap_t *f, const char *reason)
@@ -564,7 +1242,10 @@ static void clock_tick(flap_t *f, flap_time_t t, int64_t now_ms)
         }
         return;
     }
-    if (!t.valid || !flap_key_proven(f) || f->pending_target >= 0 || now_ms < f->clock.next_ms) return;
+    if (!t.valid || !flap_key_proven(f) || f->pending_target >= 0 || f->schedule.step ||
+        now_ms < f->clock.next_ms) {
+        return;
+    }
     if (t.min < 1 || t.min >= 58 || t.sec >= 45) return;    // keep clear of the hour change
     int64_t since = now_ms - f->clock.synced_ms;
     bool due = !f->clock.synced || since >= FLAP_CLOCK_PERIOD_MS || t.dst != f->clock.dst ||
@@ -578,12 +1259,94 @@ static void clock_tick(flap_t *f, flap_time_t t, int64_t now_ms)
     }
 }
 
+// ---- curfew kept by the flap ----
+
+static void schedule_fail(flap_t *f, const char *reason)
+{
+    f->schedule.step = 0;
+    f->schedule.enable = false;
+    snprintf(f->cmd_status, sizeof f->cmd_status, "failed: %s", reason);
+    flog(f, "CURFEW times not written: %s", reason);
+    if (f->ops.command_failed) f->ops.command_failed(f->ops.ctx, "curfew times", reason);
+    publish(f, FLAP_PUB_LOCK, 0);
+}
+
+// Sends the write of the present step: the four times, then the state turning the curfew on.
+static bool schedule_send(flap_t *f, int64_t now_ms)
+{
+    uint16_t lock = f->schedule.lock_min, unlock = f->schedule.unlock_min;
+    const uint8_t times[4] = {
+        (uint8_t)(lock / 60), (uint8_t)(lock % 60), (uint8_t)(unlock / 60), (uint8_t)(unlock % 60)
+    };
+    unsigned i = f->schedule.step - 1u;
+    uint16_t reg = i < 4 ? (uint16_t)(FLAP_REG_LOCK_HOUR + i) : FLAP_REG_CURFEW;
+    uint8_t value = i < 4 ? times[i] : FLAP_CURFEW_STATE_ON;
+    f->schedule.acked = false;
+    f->schedule.deadline_ms = now_ms + FLAP_CMD_TIMEOUT_MS;
+    return f->ops.write_register && f->ops.write_register(f->ops.ctx, reg, value);
+}
+
+void flap_write_curfew(flap_t *f, int64_t now_ms)
+{
+    // while writing, the times of cfg are compared at the end
+    if (f->st.records.key.valid || f->schedule.step) return;
+    if (!flap_key_verified(f)) {
+        schedule_fail(f, "waiting for key verification");
+        return;
+    }
+    if (f->pending_target >= 0 || f->clock.step) {
+        schedule_fail(f, "another command is waiting");
+        return;
+    }
+    f->schedule.lock_min = f->cfg.fallback_lock_min;
+    f->schedule.unlock_min = f->cfg.fallback_unlock_min;
+    f->schedule.step = 1;
+    if (!schedule_send(f, now_ms)) {
+        schedule_fail(f, "the radio cannot send them now");
+        return;
+    }
+    snprintf(f->cmd_status, sizeof f->cmd_status, "sending curfew times");
+    publish(f, FLAP_PUB_LOCK, 0);
+}
+
+static void schedule_tick(flap_t *f, int64_t now_ms)
+{
+    if (!f->schedule.step) return;
+    if (!f->schedule.acked) {
+        if (now_ms >= f->schedule.deadline_ms) schedule_fail(f, "no answer from the flap");
+        return;
+    }
+    if (f->schedule.step < (f->schedule.enable ? 5 : 4)) {
+        f->schedule.step++;
+        if (!schedule_send(f, now_ms)) schedule_fail(f, "the radio cannot send them now");
+        return;
+    }
+    f->schedule.step = 0;
+    if (f->schedule.lock_min != f->cfg.fallback_lock_min ||
+        f->schedule.unlock_min != f->cfg.fallback_unlock_min) {
+        flap_write_curfew(f, now_ms);       // saved again meanwhile
+        return;
+    }
+    snprintf(f->cmd_status, sizeof f->cmd_status, "curfew times written");
+    flog(f, "CURFEW times written into the flap");
+    publish(f, FLAP_PUB_LOCK, 0);
+    if (f->schedule.enable) {
+        f->schedule.enable = false;
+        flap_request_lock(f, FLAP_LOCK_CURFEW, now_ms);
+    }
+}
+
 // ---- commands ----
 
 void flap_command_progress(flap_t *f, bool acked)
 {
-    if (f->clock.step) {            // not a lock command: leave its status alone
+    // a write of the clock or of the curfew is not a lock command: leave its status alone
+    if (f->clock.step) {
         if (acked) f->clock.acked = true;
+        return;
+    }
+    if (f->schedule.step) {
+        if (acked) f->schedule.acked = true;
         return;
     }
     snprintf(f->cmd_status, sizeof f->cmd_status, "%s", acked ? "acked" : "transmitted");
@@ -594,6 +1357,28 @@ void flap_request_lock(flap_t *f, int mode, int64_t now_ms)
 {
     if (mode < 0 || mode >= FLAP_LOCK_COUNT) return;
     if (f->clock.step) clock_abort(f, "a lock command takes priority");
+    if (f->schedule.step) {
+        if (mode == FLAP_LOCK_CURFEW) {
+            f->schedule.enable = true;      // once its times are written
+            return;
+        }
+        schedule_fail(f, "a lock command takes priority");
+    }
+    if (f->st.records.key.valid) {      // a flap using records
+        if (mode == FLAP_LOCK_CURFEW) {
+            flap_request_curfew(f, true, now_ms);
+            return;
+        }
+        // asked again while on its way
+        if (mode == f->pending_target) return;
+        const char *why = send_lock_setting(f, mode, now_ms);
+        if (why) {
+            reject_cmd(f, why, mode);
+            return;
+        }
+        set_hub_curfew(f, false);       // a mode chosen by hand ends the curfew
+        return;
+    }
     if (!flap_key_verified(f)) {
         fail_cmd(f, "waiting for key verification", mode);
         return;
@@ -615,12 +1400,17 @@ void flap_refuse_lock(flap_t *f, int mode, const char *reason)
 
 void flap_tick(flap_t *f, flap_time_t t, int64_t now_ms)
 {
+    f->utc = t.valid ? t.utc : 0;
+    if (f->pending_pet && now_ms >= f->pet_deadline_ms) fail_pet(f, "timeout waiting for flap");
     if (f->pending_target >= 0 && now_ms >= f->pending_deadline_ms) {
         char reason[64];
         snprintf(reason, sizeof reason, "timeout waiting for flap (%s)", flap_lock_name(f->pending_target));
         fail_cmd(f, reason, -1);
     }
+    schedule_tick(f, now_ms);
     clock_tick(f, t, now_ms);
+    curfew_tick(f, t, now_ms);
+    list_tick(f, t, now_ms);
 }
 
 // ---- pets ----
@@ -647,14 +1437,6 @@ static void correct_location(flap_t *f, int slot, flap_location_t loc, flap_time
     flog(f, "MANUAL %s: %s -> %s", what, pet, flap_location_name(loc));
 }
 
-void flap_flip_pet(flap_t *f, int slot, flap_time_t t)
-{
-    if (slot < 1 || slot > FLAP_MAX_PETS) return;
-    flap_location_t loc = f->st.location[slot - 1] == FLAP_LOC_INSIDE ? FLAP_LOC_OUTSIDE : FLAP_LOC_INSIDE;
-    correct_location(f, slot, loc, t, "FLIP");
-    publish(f, FLAP_PUB_PET, slot);
-}
-
 bool flap_set_pet_location(flap_t *f, int slot, int location, flap_time_t t)
 {
     if (!flap_pet_known(f, slot) || (location != FLAP_LOC_INSIDE && location != FLAP_LOC_OUTSIDE)) return false;
@@ -664,11 +1446,13 @@ bool flap_set_pet_location(flap_t *f, int slot, int location, flap_time_t t)
     return true;
 }
 
-static void emit_pet(flap_t *f, flap_time_t t, flap_dir_t dir, int slot, const char *flap_time)
+// read: the flap told the direction itself (command key), so the lock mode and the curfew
+// do not question it.
+static void emit_pet(flap_t *f, flap_time_t t, flap_dir_t dir, int slot, const char *flap_time, bool read)
 {
     bool inferred = false;
     int lock = f->st.lock_mode;
-    if (dir == FLAP_DIR_OUT && flap_in_curfew(f, t) &&
+    if (!read && dir == FLAP_DIR_OUT && flap_in_curfew(f, t) &&
         (lock == FLAP_LOCK_CURFEW || lock == FLAP_LOCK_KEEP_IN || lock == FLAP_LOCK_LOCKED)) {
         dir = FLAP_DIR_TRIED_OUT;
     }
@@ -709,24 +1493,9 @@ static void emit_pet(flap_t *f, flap_time_t t, flap_dir_t dir, int slot, const c
 
 // ---- long reports ----
 
-// A long report is a 6 byte header, records of 31 bytes and a checksum. Offsets within a
-// record: 3..8 counter and time, 17..18 direction, 19..24 chip.
-#define LONG_HEADER 6
-#define LONG_RECORD 31
-
 static bool is_long_report(size_t n)
 {
     return n >= LONG_HEADER + LONG_RECORD + 1 && (n - LONG_HEADER - 1) % LONG_RECORD == 0;
-}
-
-static const flap_chip_t *find_chip(const flap_t *f, const flap_passage_t *p)
-{
-    if (memcmp(f->st.calib.hdr, p->hdr, 2)) return NULL;
-    for (int i = 0; i < FLAP_MAX_CHIPS; i++) {
-        const flap_chip_t *c = &f->st.calib.chips[i];
-        if (c->slot && c->pos == p->pos && !memcmp(c->chip, p->chip, FLAP_CHIP_LEN)) return c;
-    }
-    return NULL;
 }
 
 static bool is_blank(const uint8_t number[FLAP_CHIP_LEN])
@@ -754,17 +1523,13 @@ bool flap_passage_number(const flap_t *f, const flap_passage_t *p, uint8_t numbe
 int flap_passage_slot(const flap_t *f, const flap_passage_t *p)
 {
     uint8_t number[FLAP_CHIP_LEN];
-    if (flap_passage_number(f, p, number)) {
-        if (is_blank(number)) return FLAP_NOT_A_PET;
-        int slot = slot_of_number(f, number);
-        if (slot) return slot;
-    }
-    const flap_chip_t *c = find_chip(f, p);
-    return c ? c->slot : 0;
+    if (!flap_passage_number(f, p, number)) return 0;
+    return is_blank(number) ? FLAP_NOT_A_PET : slot_of_number(f, number);
 }
 
 int flap_passage_dir(const flap_t *f, const flap_passage_t *p)
 {
+    if (p->dir_read) return p->dir;
     const flap_calib_t *c = &f->st.calib;
     if (memcmp(c->hdr, p->hdr, 2) || !(c->out_known & BIT_(p->pos))) return -1;
     const uint8_t *out = c->out[p->pos];
@@ -799,64 +1564,30 @@ static flap_calib_t *calib_for(flap_t *f, const flap_passage_t *p)
     return c;
 }
 
-// Gives a chip number to a pet slot (0: to none) and takes it away from any other.
+// Gives a chip number to a pet slot and takes it away from any other, or from the ignored ones.
 static void set_number(flap_t *f, int slot, const uint8_t number[FLAP_CHIP_LEN])
 {
+    uint8_t copy[FLAP_CHIP_LEN];
+    memcpy(copy, number, FLAP_CHIP_LEN);    // number may lie in what is cleared below
+    unignore_chip(&f->cfg, copy);
     for (int i = 0; i < FLAP_MAX_PETS; i++) {
-        if ((f->cfg.numbered & BIT_(i)) && !memcmp(f->cfg.numbers[i], number, FLAP_CHIP_LEN)) {
+        if ((f->cfg.numbered & BIT_(i)) && !memcmp(f->cfg.numbers[i], copy, FLAP_CHIP_LEN)) {
             f->cfg.numbered &= (uint8_t)~BIT_(i);
             memset(f->cfg.numbers[i], 0, FLAP_CHIP_LEN);
         }
     }
-    if (slot) {
-        memcpy(f->cfg.numbers[slot - 1], number, FLAP_CHIP_LEN);
-        f->cfg.numbered |= (uint8_t)BIT_(slot - 1);
-    }
+    memcpy(f->cfg.numbers[slot - 1], copy, FLAP_CHIP_LEN);
+    f->cfg.numbered |= (uint8_t)BIT_(slot - 1);
     f->cfg_dirty = true;
-}
-
-bool flap_assign_chip(flap_t *f, uint32_t id, int slot)
-{
-    const flap_passage_t *p = passage_by_id(f, id);
-    if (!p || slot < 0 || slot > FLAP_NOT_A_PET) return false;
-    uint8_t number[FLAP_CHIP_LEN];
-    if (flap_passage_number(f, p, number) && !is_blank(number)) {
-        if (is_pet(slot)) {
-            // the number goes with the pet; a value named by hand is no longer needed
-            set_number(f, slot, number);
-            flap_chip_t *named = (flap_chip_t *)find_chip(f, p);
-            if (named) {
-                named->slot = 0;
-                f->dirty = true;
-            }
-            char text[FLAP_CHIP_TEXT], pet[FLAP_NAME_LEN];
-            flap_format_chip(number, text);
-            flap_pet_name(f, slot, pet, sizeof pet);
-            flog(f, "Chip %s is now '%s'", text, pet);
-            return true;
-        }
-        if (slot_of_number(f, number)) set_number(f, 0, number);
-    }
-    flap_calib_t *c = calib_for(f, p);
-    flap_chip_t *entry = (flap_chip_t *)find_chip(f, p);
-    for (int i = 0; i < FLAP_MAX_CHIPS && !entry && slot; i++) {
-        if (!c->chips[i].slot) entry = &c->chips[i];
-    }
-    if (!entry) return !slot;     // nothing to forget, or no room left
-    entry->slot = (uint8_t)slot;
-    entry->pos = p->pos;
-    memcpy(entry->chip, p->chip, FLAP_CHIP_LEN);
-    char pet[FLAP_NAME_LEN] = "not a pet";
-    if (slot != FLAP_NOT_A_PET) flap_pet_name(f, slot, pet, sizeof pet);    // 0 = "unknown"
-    flog(f, "Chip of passage %u is now '%s'", (unsigned)id, pet);
-    return true;
 }
 
 bool flap_label_passage(flap_t *f, uint32_t id, flap_dir_t dir)
 {
     const flap_passage_t *p = passage_by_id(f, id);
     // other records have direction bytes that mean nothing: they must not calibrate
-    if (!p || !is_pet(flap_passage_slot(f, p)) || (dir != FLAP_DIR_IN && dir != FLAP_DIR_OUT)) return false;
+    if (!p || p->dir_read || !is_pet(flap_passage_slot(f, p)) || (dir != FLAP_DIR_IN && dir != FLAP_DIR_OUT)) {
+        return false;
+    }
     flap_calib_t *c = calib_for(f, p);
     uint8_t flip = dir == FLAP_DIR_IN;
     c->out[p->pos][0] = p->code[0] ^ flip;
@@ -872,8 +1603,9 @@ void flap_reset_calibration(flap_t *f)
     memset(&f->st.calib, 0, sizeof f->st.calib);
     memset(&f->st.chip_key, 0, sizeof f->st.chip_key);
     memset(f->seen, 0, sizeof f->seen);
+    memset(&f->pair, 0, sizeof f->pair);
     f->dirty = true;
-    flog(f, "Chip names and directions forgotten");
+    flog(f, "Directions and chip keys forgotten");
 }
 
 // Remembers the chip values of the session, to find the key of their position.
@@ -957,9 +1689,28 @@ static const flap_seen_t *discover_blank(const flap_t *f, unsigned pos)
     return best;
 }
 
+// Sets the key of the chip bytes of a position, forgetting those of another session.
+// Returns true if it has just changed.
+static bool set_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos, const uint8_t key[FLAP_CHIP_LEN])
+{
+    flap_chip_key_t *k = &f->st.chip_key;
+    if (memcmp(k->hdr, hdr, 2)) {
+        k->known = 0;
+        memcpy(k->hdr, hdr, 2);
+    } else if ((k->known & BIT_(pos)) && !memcmp(k->key[pos], key, FLAP_CHIP_LEN)) {
+        return false;
+    }
+    memcpy(k->key[pos], key, FLAP_CHIP_LEN);
+    k->known |= BIT_(pos);
+    f->dirty = true;
+    flog(f, "Chip numbers of record %u can now be read", pos + 1u);
+    return true;
+}
+
 // Without a chip the flap sends an empty number, so those bytes are the key of the
-// position. That value is recognised because it turns others into configured numbers.
-// Returns true if the key of the position has just changed.
+// position. Where the command key cannot tell such a record, that value is recognised
+// because it turns others into configured numbers. Returns true if the key of the position
+// has just changed.
 static bool learn_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos)
 {
     const flap_seen_t *best = NULL;
@@ -975,9 +1726,8 @@ static bool learn_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos)
             best_score = score;
         }
     }
-    flap_chip_key_t *k = &f->st.chip_key;
-    bool same_session = !memcmp(k->hdr, hdr, 2);
-    bool known = same_session && (k->known & BIT_(pos));
+    const flap_chip_key_t *k = &f->st.chip_key;
+    bool known = !memcmp(k->hdr, hdr, 2) && (k->known & BIT_(pos));
     if (!best) {
         // no configured number appears: look for the value that makes the others look like chips
         if (known || !(best = discover_blank(f, pos))) return false;
@@ -991,15 +1741,21 @@ static bool learn_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos)
         }
         if (best_score < score || (best_score == score && best->count <= count)) return false;
     }
-    if (!same_session) {
-        k->known = 0;
-        memcpy(k->hdr, hdr, 2);
-    }
-    memcpy(k->key[pos], best->chip, FLAP_CHIP_LEN);
-    k->known |= BIT_(pos);
-    f->dirty = true;
-    flog(f, "Chip numbers of record %u can now be read", pos + 1u);
-    return true;
+    return set_chip_key(f, hdr, pos, best->chip);
+}
+
+// The command key does not reach a second record. One which is the same after two different
+// pets went through has no chip: it is a detection following the passage, so its chip bytes
+// are the key of its position. Returns true if that key has just changed.
+static bool learn_second_key(flap_t *f, const flap_passage_t *p, const uint8_t *first_chip, int first_way)
+{
+    if (first_way != REC_WENT_OUT && first_way != REC_CAME_IN) return false;
+    bool blank = !memcmp(f->pair.hdr, p->hdr, 2) && !memcmp(f->pair.second, p->chip, FLAP_CHIP_LEN) &&
+                 memcmp(f->pair.first, first_chip, FLAP_CHIP_LEN);
+    memcpy(f->pair.hdr, p->hdr, 2);
+    memcpy(f->pair.first, first_chip, FLAP_CHIP_LEN);
+    memcpy(f->pair.second, p->chip, FLAP_CHIP_LEN);
+    return blank && set_chip_key(f, p->hdr, p->pos, p->chip);
 }
 
 int flap_new_chips(const flap_t *f, uint8_t out[][FLAP_CHIP_LEN], int max)
@@ -1014,12 +1770,7 @@ int flap_new_chips(const flap_t *f, uint8_t out[][FLAP_CHIP_LEN], int max)
             if (!v->count) continue;
             uint8_t number[FLAP_CHIP_LEN];
             for (int j = 0; j < FLAP_CHIP_LEN; j++) number[j] = v->chip[j] ^ k->key[pos][j];
-            if (is_blank(number) || slot_of_number(f, number)) continue;
-            flap_passage_t as_received = { .pos = (uint8_t)pos };
-            memcpy(as_received.hdr, k->hdr, 2);
-            memcpy(as_received.chip, v->chip, FLAP_CHIP_LEN);
-            const flap_chip_t *named = find_chip(f, &as_received);
-            if (named && named->slot == FLAP_NOT_A_PET) continue;
+            if (is_blank(number) || slot_of_number(f, number) || ignored_index(&f->cfg, number) >= 0) continue;
             bool listed = false;
             for (int j = 0; j < count; j++) listed = listed || !memcmp(out[j], number, FLAP_CHIP_LEN);
             if (!listed) memcpy(out[count++], number, FLAP_CHIP_LEN);
@@ -1030,7 +1781,7 @@ int flap_new_chips(const flap_t *f, uint8_t out[][FLAP_CHIP_LEN], int max)
 
 int flap_add_pet(flap_t *f, const uint8_t number[FLAP_CHIP_LEN], const char *name)
 {
-    if (is_blank(number) || !name[0]) return 0;
+    if (is_blank(number) || !name[strspn(name, " ")]) return 0;
     int slot = slot_of_number(f, number);
     for (int i = 0; i < FLAP_MAX_PETS && !slot; i++) {
         if (!(f->cfg.numbered & BIT_(i)) && f->cfg.pets[i][0] && str_ieq(f->cfg.pets[i], name)) slot = i + 1;
@@ -1043,13 +1794,15 @@ int flap_add_pet(flap_t *f, const uint8_t number[FLAP_CHIP_LEN], const char *nam
     return slot;
 }
 
-// Moves the pet of a passage, once, if its chip and direction are known.
+// Moves the pet of a passage, once, if its chip and direction are known. A direction which
+// is read and is neither in nor out leaves it where it was, and the event tells it.
 static void apply_passage(flap_t *f, flap_passage_t *p, flap_time_t t)
 {
     int slot = flap_passage_slot(f, p), dir = flap_passage_dir(f, p);
+    if (p->dir_read && dir < 0) dir = FLAP_DIR_NOT_THROUGH;
     if (p->applied || !is_pet(slot) || dir < 0) return;
     p->applied = true;
-    emit_pet(f, t, (flap_dir_t)dir, slot, "");
+    emit_pet(f, t, (flap_dir_t)dir, slot, "", p->dir_read);
 }
 
 // The flap repeats a report until it is satisfied: a record counts once.
@@ -1067,6 +1820,8 @@ static bool passage_seen(const flap_t *f, const uint8_t *hdr, unsigned pos, cons
 static void handle_long_report(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
 {
     size_t records = (n - LONG_HEADER - 1) / LONG_RECORD;
+    // the command key reaches the direction of the first record only
+    int first_way = rec_read_direction(&f->st.records.key, b, n);
     for (unsigned pos = 0; pos < records && pos < FLAP_LONG_RECORDS; pos++) {
         const uint8_t *r = b + LONG_HEADER + LONG_RECORD * pos;
         if (passage_seen(f, b + 2, pos, r + 3)) continue;
@@ -1079,8 +1834,21 @@ static void handle_long_report(flap_t *f, const uint8_t *b, size_t n, flap_time_
         memcpy(p->code, r + 17, sizeof p->code);
         memcpy(p->chip, r + 19, FLAP_CHIP_LEN);
         format_time(p->time, t);
+        int way = pos ? -1 : first_way;
+        p->dir_read = way >= 0;
+        p->dir = way == REC_WENT_OUT ? FLAP_DIR_OUT : way == REC_CAME_IN ? FLAP_DIR_IN : -1;
         note_chip(f, p);
-        if (learn_chip_key(f, p->hdr, pos)) {
+        // With the command key, only what is read tells a record without a chip, as
+        // comparing values may take a pet passing often for it
+        bool learnt;
+        if (first_way < 0) {
+            learnt = learn_chip_key(f, p->hdr, pos);
+        } else if (!pos) {
+            learnt = (way & 0xff) == REC_NO_CHIP && set_chip_key(f, p->hdr, pos, p->chip);
+        } else {
+            learnt = learn_second_key(f, p, b + LONG_HEADER + 19, first_way);
+        }
+        if (learnt) {
             // the passages received just before the key was found, oldest first
             for (uint32_t age = FLAP_PASSAGES - 1; age > 0; age--) {
                 if (p->id <= age) continue;
@@ -1089,9 +1857,14 @@ static void handle_long_report(flap_t *f, const uint8_t *b, size_t n, flap_time_
             }
         }
         int slot = flap_passage_slot(f, p), dir = flap_passage_dir(f, p);
-        flog(f, "Passage %u (record %u): chip %02x%02x%02x%02x%02x%02x code %02x%02x, pet %d, %s",
+        char who[12] = "no chip";
+        if (slot != FLAP_NOT_A_PET) snprintf(who, sizeof who, "pet %d", slot);
+        flog(f, "Passage %u (record %u): chip %02x%02x%02x%02x%02x%02x code %02x%02x, %s, %s",
              (unsigned)p->id, pos + 1u, p->chip[0], p->chip[1], p->chip[2], p->chip[3], p->chip[4], p->chip[5],
-             p->code[0], p->code[1], slot, dir < 0 ? "no direction" : flap_dir_name(dir));
+             p->code[0], p->code[1], who, dir < 0 ? "no direction" : flap_dir_name(dir));
+        // a record without a chip follows most passages and tells nothing of the pets: it is
+        // kept to recognise its repetitions, and only goes to the log
+        if (slot == FLAP_NOT_A_PET) continue;
         publish(f, FLAP_PUB_PASSAGE, slot);
         apply_passage(f, p, t);
     }
@@ -1119,11 +1892,35 @@ static bool is_duplicate(flap_t *f, const uint8_t *p, size_t n, int64_t now_ms)
     return false;
 }
 
+// True if the report gives the battery of a flap using records.
+static bool hear_battery(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms)
+{
+    uint16_t millivolts;
+    if (!rec_read_battery(&f->st.records.key, b, n, &millivolts)) return false;
+    if (is_duplicate(f, b + 4, n - 4, now_ms)) return true;
+    f->st.battery.valid = true;
+    f->st.battery.adc = 0;
+    f->st.battery_mv = millivolts;
+    f->st.battery.clock[0] = '\0';
+    format_time(f->st.battery.time, t);
+    f->dirty = true;
+    flog(f, "BATTERY %.2fV (%d%%)", flap_battery_volts(f), flap_battery_pct(f));
+    publish(f, FLAP_PUB_BATTERY, 0);
+    return true;
+}
+
 void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms)
 {
     if (n < 12 || n > 127 || b[0] != 0x01) return;
     flap_session_t *s = learn_key(f, b, n, t);
+    if (list_report(f, b, n, now_ms)) return;
+    if (hear_bare_ack(f, b, n)) return;
+    if (hear_report(f, b, n, t)) return;    // a setting, not passages
+    if (hear_battery(f, b, n, t, now_ms)) return;
     if (is_long_report(n)) {
+        // with the command key, other records are told apart from passages
+        int type = rec_report_type(&f->st.records.key, b, n);
+        if (type >= 0 && type != REC_PASSAGE) return;
         // learn_key made this session the active one; its byte 4 gives the length
         if (b[4] == (uint8_t)((n - 2) ^ f->st.sessions[f->st.active].k[4])) handle_long_report(f, b, n, t);
         return;
@@ -1173,11 +1970,12 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
         unsigned mn = has_k(s, 12) ? (unsigned)((b[12] ^ k[12]) & 0x7F) : 0;
         f->st.battery.valid = true;
         f->st.battery.adc = adc;
+        f->st.battery_mv = 0;
         if (hr < 24 && mn < 60) snprintf(f->st.battery.clock, sizeof f->st.battery.clock, "%02u:%02u", hr, mn);
         else f->st.battery.clock[0] = '\0';
         format_time(f->st.battery.time, t);
         f->dirty = true;
-        flog(f, "BATTERY %.2fV (%d%%, adc=%u) clock=%s", flap_battery_volts(adc), flap_battery_pct(adc),
+        flog(f, "BATTERY %.2fV (%d%%, adc=%u) clock=%s", flap_battery_volts(f), flap_battery_pct(f),
              adc, f->st.battery.clock);
         if (rlen == 5 && n >= 16 && has_k(s, 13)) {
             int code = b[13] ^ k[13];
@@ -1237,7 +2035,7 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
                 else dir = FLAP_DIR_OUT;
             }
         }
-        emit_pet(f, t, dir, (int)slot, f->last24_time[0] ? f->last24_time : "??:??");
+        emit_pet(f, t, dir, (int)slot, f->last24_time[0] ? f->last24_time : "??:??", false);
         return;
     }
 
@@ -1248,7 +2046,7 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
             char ft[6];
             if (mn < 60) snprintf(ft, sizeof ft, "%02u:%02u", hr, mn);
             else snprintf(ft, sizeof ft, "%02u:??", hr);
-            emit_pet(f, t, FLAP_DIR_OUT, 0, ft);
+            emit_pet(f, t, FLAP_DIR_OUT, 0, ft, false);
         }
     }
 }

@@ -168,12 +168,20 @@ static void add_opt_string(cJSON *o, const char *key, const char *value)
     else cJSON_AddNullToObject(o, key);
 }
 
-// Records of the long reports, newest first.
+static void add_hhmm(cJSON *o, const char *key, unsigned minutes)
+{
+    char text[6];
+    snprintf(text, sizeof text, "%02u:%02u", minutes / 60u % 24u, minutes % 60u);
+    cJSON_AddStringToObject(o, key, text);
+}
+
+// Records of the long reports, newest first, but those without a chip.
 static void add_passages(cJSON *o, const flap_t *f)
 {
     cJSON *array = cJSON_AddArrayToObject(o, "passages");
     for (uint32_t i = 0; i < FLAP_PASSAGES && i < f->passage_id; i++) {
         const flap_passage_t *p = &f->passages[(f->passage_id - 1 - i) % FLAP_PASSAGES];
+        if (flap_passage_slot(f, p) == FLAP_NOT_A_PET) continue;
         cJSON_AddItemToArray(array, bridge_passage_json(f, p));
     }
 }
@@ -185,7 +193,7 @@ static void add_hex(cJSON *o, const char *key, const uint8_t *bytes, size_t n)
     cJSON_AddStringToObject(o, key, text);
 }
 
-// The chip names and directions given by the user.
+// The directions told by the user, and the records whose chip numbers can be read.
 static void add_calibration(cJSON *o, const flap_t *f)
 {
     const flap_calib_t *c = &f->st.calib;
@@ -207,18 +215,6 @@ static void add_calibration(cJSON *o, const flap_t *f)
     for (int pos = 0; pos < FLAP_LONG_RECORDS; pos++) {
         if (f->st.chip_key.known & (1u << pos)) cJSON_AddItemToArray(readable, cJSON_CreateNumber(pos + 1));
     }
-    cJSON *chips = cJSON_AddArrayToObject(calibration, "chips");
-    for (int i = 0; i < FLAP_MAX_CHIPS; i++) {
-        const flap_chip_t *chip = &c->chips[i];
-        if (!chip->slot) continue;
-        char name[FLAP_NAME_LEN] = "";
-        if (chip->slot != FLAP_NOT_A_PET) flap_pet_name(f, chip->slot, name, sizeof name);
-        cJSON *entry = cJSON_CreateObject();
-        cJSON_AddNumberToObject(entry, "record", chip->pos + 1);
-        add_hex(entry, "chip", chip->chip, FLAP_CHIP_LEN);
-        add_opt_string(entry, "pet", name);    // null = not a pet
-        cJSON_AddItemToArray(chips, entry);
-    }
 }
 
 static cJSON *status_json(const bridge_status_t *s)
@@ -227,6 +223,10 @@ static cJSON *status_json(const bridge_status_t *s)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "firmware", esp_app_get_description()->version);
     cJSON_AddBoolToObject(o, "listening", hub_listening());
+    // the heap is small: shown to keep an eye on it
+    cJSON *heap = cJSON_AddObjectToObject(o, "heap");
+    cJSON_AddNumberToObject(heap, "free", esp_get_free_heap_size());
+    cJSON_AddNumberToObject(heap, "lowest", esp_get_minimum_free_heap_size());
     add_opt_string(o, "time", s->time_valid ? s->time : NULL);
     cJSON_AddStringToObject(o, "mqtt", !g_cfg.mqtt_host[0] ? "not_configured"
                                        : s->mqtt_connected ? "connected" : "disconnected");
@@ -240,15 +240,38 @@ static cJSON *status_json(const bridge_status_t *s)
     } else {
         cJSON_AddNullToObject(o, "session");
     }
+    const rec_key_t *key = &f->st.records.key;
+    if (key->valid) {
+        char id[5];
+        snprintf(id, sizeof id, "%02x%02x", key->hdr[0], key->hdr[1]);
+        cJSON *command_key = cJSON_AddObjectToObject(o, "command_key");
+        cJSON_AddStringToObject(command_key, "session", id);
+        cJSON_AddBoolToObject(command_key, "ready", flap_command_key_ready(f));
+    } else {
+        cJSON_AddNullToObject(o, "command_key");
+    }
+    add_opt_string(o, "chip_reading", f->list.status);
     cJSON *clock = cJSON_AddObjectToObject(o, "flap_clock");
     add_opt_string(clock, "synced_at", f->clock.synced ? f->clock.synced_at : NULL);
     cJSON_AddBoolToObject(clock, "key_proven", flap_key_proven(f));
-    cJSON_AddStringToObject(o, "lock_mode", flap_lock_name(f->st.lock_mode));
+    cJSON_AddStringToObject(o, "lock_mode", flap_lock_name(flap_reported_lock(f)));
+    cJSON_AddStringToObject(o, "flap_mode", flap_lock_name(f->st.lock_mode));
     cJSON_AddStringToObject(o, "command_status", f->cmd_status);
+    cJSON *curfew = cJSON_AddObjectToObject(o, "curfew");
+    cJSON_AddBoolToObject(curfew, "enabled", flap_curfew_enabled(f));
+    add_hhmm(curfew, "lock_at", f->cfg.fallback_lock_min);
+    add_hhmm(curfew, "unlock_at", f->cfg.fallback_unlock_min);
+    if (f->st.curfew.valid) {    // the times the flap keeps itself
+        cJSON *own = cJSON_AddObjectToObject(curfew, "flap");
+        add_hhmm(own, "lock_at", f->st.curfew.lock_min);
+        add_hhmm(own, "unlock_at", f->st.curfew.unlock_min);
+    } else {
+        cJSON_AddNullToObject(curfew, "flap");
+    }
     if (f->st.battery.valid) {
         cJSON *battery = cJSON_AddObjectToObject(o, "battery");
-        cJSON_AddNumberToObject(battery, "volts", flap_battery_volts(f->st.battery.adc));
-        cJSON_AddNumberToObject(battery, "pct", flap_battery_pct(f->st.battery.adc));
+        cJSON_AddNumberToObject(battery, "volts", flap_battery_volts(f));
+        cJSON_AddNumberToObject(battery, "pct", flap_battery_pct(f));
     } else {
         cJSON_AddNullToObject(o, "battery");
     }
@@ -267,6 +290,8 @@ static cJSON *status_json(const bridge_status_t *s)
         char chip[FLAP_CHIP_TEXT] = "";
         if (f->cfg.numbered & (1u << i)) flap_format_chip(f->cfg.numbers[i], chip);
         add_opt_string(pet, "chip", chip);
+        int access = flap_pet_access(f, i + 1);
+        add_opt_string(pet, "access", access < 0 ? NULL : flap_access_name(access));
         cJSON_AddItemToArray(pets, pet);
     }
     // numbers read from the flap that no pet has yet
@@ -277,6 +302,13 @@ static cJSON *status_json(const bridge_status_t *s)
         char chip[FLAP_CHIP_TEXT];
         flap_format_chip(numbers[i], chip);
         cJSON_AddItemToArray(fresh, cJSON_CreateString(chip));
+    }
+    // those of forgotten pets, which can be added again
+    cJSON *ignored = cJSON_AddArrayToObject(o, "ignored_chips");
+    for (int i = 0; i < f->cfg.ignored_count; i++) {
+        char chip[FLAP_CHIP_TEXT];
+        flap_format_chip(f->cfg.ignored[i], chip);
+        cJSON_AddItemToArray(ignored, cJSON_CreateString(chip));
     }
     add_passages(o, f);
     add_calibration(o, f);
@@ -373,19 +405,6 @@ static const char *secret_hint(bool is_set)
     return is_set ? "unchanged if left blank" : "";
 }
 
-// The stored pet and chip lists as the rows of the form, one per slot.
-static void pet_table(const hub_cfg_t *c, char names[FLAP_MAX_PETS][FLAP_NAME_LEN],
-                      char chips[FLAP_MAX_PETS][FLAP_CHIP_TEXT])
-{
-    flap_cfg_t numbers;
-    if (!flap_parse_pets(c->pets, names)) memset(names, 0, FLAP_MAX_PETS * FLAP_NAME_LEN);
-    flap_parse_chips(c->chips, &numbers);    // keeps the entries preceding an invalid one
-    for (int i = 0; i < FLAP_MAX_PETS; i++) {
-        chips[i][0] = '\0';
-        if (numbers.numbered & (1u << i)) flap_format_chip(numbers.numbers[i], chips[i]);
-    }
-}
-
 static esp_err_t config_get(httpd_req_t *r)
 {
     if (!authorized(r)) return ESP_OK;
@@ -394,35 +413,7 @@ static esp_err_t config_get(httpd_req_t *r)
     snprintf(port, sizeof port, "%u", c->mqtt_port);
     char mac[17];
     for (int i = 0; i < 8; i++) snprintf(mac + 2 * i, 3, "%02x", c->hub_mac[i]);
-    char names[FLAP_MAX_PETS][FLAP_NAME_LEN], chips[FLAP_MAX_PETS][FLAP_CHIP_TEXT];
-    pet_table(c, names, chips);
-    // current positions, one row per slot, hidden for an unknown pet
-    bridge_status_t *s = malloc(sizeof *s);
-    if (!s) return httpd_resp_send_500(r);
-    bridge_get_status(s);    // all zero in access point mode: no pet is known
-    char pet[FLAP_MAX_PETS][FLAP_NAME_LEN];
-    const char *where[FLAP_MAX_PETS], *hide[FLAP_MAX_PETS];
-    bool any_pet = false;
-    for (int i = 0; i < FLAP_MAX_PETS; i++) {
-        bool known = flap_pet_known(&s->flap, i + 1);
-        flap_pet_name(&s->flap, i + 1, pet[i], sizeof pet[i]);
-        where[i] = flap_location_name(s->flap.st.location[i]);
-        hide[i] = known ? "" : "hidden";
-        any_pet |= known;
-    }
-    free(s);
     const var_t vars[] = {
-        { "POS_HIDDEN", any_pet ? "" : "hidden" },
-        { "N1", pet[0] }, { "N2", pet[1] }, { "N3", pet[2] }, { "N4", pet[3] },
-        { "N5", pet[4] }, { "N6", pet[5] }, { "N7", pet[6] }, { "N8", pet[7] },
-        { "L1", where[0] }, { "L2", where[1] }, { "L3", where[2] }, { "L4", where[3] },
-        { "L5", where[4] }, { "L6", where[5] }, { "L7", where[6] }, { "L8", where[7] },
-        { "H1", hide[0] }, { "H2", hide[1] }, { "H3", hide[2] }, { "H4", hide[3] },
-        { "H5", hide[4] }, { "H6", hide[5] }, { "H7", hide[6] }, { "H8", hide[7] },
-        { "P1", names[0] }, { "P2", names[1] }, { "P3", names[2] }, { "P4", names[3] },
-        { "P5", names[4] }, { "P6", names[5] }, { "P7", names[6] }, { "P8", names[7] },
-        { "C1", chips[0] }, { "C2", chips[1] }, { "C3", chips[2] }, { "C4", chips[3] },
-        { "C5", chips[4] }, { "C6", chips[5] }, { "C7", chips[6] }, { "C8", chips[7] },
         { "W5S", c->wifi5_ssid },
         { "W5P_HINT", secret_hint(c->wifi5_pass[0]) },
         { "CC", c->country },
@@ -433,8 +424,6 @@ static esp_err_t config_get(httpd_req_t *r)
         { "MQPRE", c->mqtt_prefix },
         { "MQDIS", c->disc_prefix },
         { "TOGGLE_CHECKED", c->toggle_on_in ? "checked" : "" },
-        { "CFLK", c->cf_lock },
-        { "CFUN", c->cf_unlock },
         { "MAC", mac },
         { "TZ", c->tz },
         { "NTP", c->ntp },
@@ -512,32 +501,6 @@ static void trim_spaces(char *s)
     s[n - start] = '\0';
 }
 
-// The pet table of the form (fields p1..p8 and c1..c8) into the stored lists. False if a
-// value contains a comma, which separates the entries.
-static bool parse_pet_table(const char *body, hub_cfg_t *n, bool *too_long)
-{
-    n->pets[0] = n->chips[0] = '\0';
-    for (int slot = 1; slot <= FLAP_MAX_PETS; slot++) {
-        char key[16], name[FLAP_NAME_LEN] = "", chip[24] = "", entry[64];
-        snprintf(key, sizeof key, "p%d", slot);
-        form_get(body, key, name, sizeof name, too_long);
-        snprintf(key, sizeof key, "c%d", slot);
-        form_get(body, key, chip, sizeof chip, too_long);
-        trim_spaces(name);
-        trim_spaces(chip);
-        if (strchr(name, ',') || strchr(chip, ',')) return false;
-        if (name[0]) {
-            snprintf(entry, sizeof entry, "%s%d:%s", n->pets[0] ? "," : "", slot, name);
-            strlcat(n->pets, entry, sizeof n->pets);
-        }
-        if (chip[0]) {
-            snprintf(entry, sizeof entry, "%s%d:%s", n->chips[0] ? "," : "", slot, chip);
-            strlcat(n->chips, entry, sizeof n->chips);
-        }
-    }
-    return true;
-}
-
 // Builds the new configuration in n. Returns NULL, or the reason why it is refused.
 static const char *parse_config(const char *body, hub_cfg_t *n)
 {
@@ -560,11 +523,8 @@ static const char *parse_config(const char *body, hub_cfg_t *n)
     if (!n->mqtt_user[0]) n->mqtt_pass[0] = '\0';
     GET("mqpre", mqtt_prefix);
     GET("mqdis", disc_prefix);
-    bool pets_ok = parse_pet_table(body, n, &too_long);
     char toggle[4];
     n->toggle_on_in = form_get(body, "toggle", toggle, sizeof toggle, &too_long);
-    GET("cflk", cf_lock);
-    GET("cfun", cf_unlock);
     GET("tz", tz);
     GET("ntp", ntp);
     GET_SECRET("ota", ota_pass);
@@ -583,14 +543,6 @@ static const char *parse_config(const char *body, hub_cfg_t *n)
     if (!n->mqtt_host[0]) return "The MQTT server is required.";
     if (!topic_prefix_ok(n->mqtt_prefix) || !topic_prefix_ok(n->disc_prefix))
         return "A topic prefix cannot contain + or #, nor start or end with /.";
-    char pets[FLAP_MAX_PETS][FLAP_NAME_LEN];
-    if (!pets_ok || !flap_parse_pets(n->pets, pets)) return "Pet names and chip numbers cannot contain a comma.";
-    flap_cfg_t check;
-    if (!flap_parse_chips(n->chips, &check))
-        return "Invalid chip number: 15 digits, or 10 hexadecimal digits, each used by one pet only.";
-    uint16_t minutes;
-    if (!flap_parse_hhmm(n->cf_lock, &minutes) || !flap_parse_hhmm(n->cf_unlock, &minutes))
-        return "Curfew times must be HH:MM.";
     if (strlen(n->ota_pass) < 8 && (s_ap_mode || n->ota_pass[0]))
         return "The OTA password needs at least 8 characters.";
     return NULL;
@@ -662,57 +614,53 @@ static bool read_form(httpd_req_t *r, char *body, size_t size)
     return true;
 }
 
-static esp_err_t back_to(httpd_req_t *r, const char *page)
+static esp_err_t back_to_status(httpd_req_t *r)
 {
     httpd_resp_set_status(r, "303 See Other");
-    httpd_resp_set_hdr(r, "Location", page);
+    httpd_resp_set_hdr(r, "Location", "/");
     return httpd_resp_send(r, NULL, 0);
 }
 
-static esp_err_t back_to_status(httpd_req_t *r)
-{
-    return back_to(r, "/");
-}
-
-// Form fields: chip (a number read from the flap) and the name of its pet.
+// Form fields: name, with slot to rename that pet (an empty name forgets it), or with chip
+// (a number read from the flap) to add its pet.
 static esp_err_t pet_post(httpd_req_t *r)
 {
     if (!authorized(r) || !same_origin(r)) return ESP_OK;
-    char body[192], chip[24] = "", name[FLAP_NAME_LEN] = "";
+    char body[192], slot_text[4] = "", chip[24] = "", name[FLAP_NAME_LEN] = "";
     bool too_long = false;
     if (!read_form(r, body, sizeof body)) return message(r, "400 Bad Request", "Invalid request", "Unexpected form.", 0);
+    bool rename = form_get(body, "slot", slot_text, sizeof slot_text, &too_long);
     form_get(body, "chip", chip, sizeof chip, &too_long);
-    form_get(body, "name", name, sizeof name, &too_long);
+    bool named = form_get(body, "name", name, sizeof name, &too_long);
     trim_spaces(name);
+    long slot = strtol(slot_text, NULL, 10);
     uint8_t number[FLAP_CHIP_LEN];
-    if (too_long || !name[0] || strchr(name, ',') || !flap_parse_chip(chip, number))
+    bool ok = named && !too_long && !strchr(name, ',') &&
+              (rename ? slot >= 1 && slot <= FLAP_MAX_PETS : name[0] && flap_parse_chip(chip, number));
+    if (!ok)
         return message(r, "400 Bad Request", "Invalid pet", "A name without comma, 31 bytes at most, is required.", 0);
-    bridge_add_pet(number, name);
+    if (rename) bridge_rename_pet((int)slot, name);
+    else bridge_add_pet(number, name);
     return back_to_status(r);
 }
 
-// Form fields: action = "reset", or id with action = "pet" (and slot: a pet slot, 0 to
-// forget, FLAP_NOT_A_PET), "out" or "in".
+// Form fields: action = "reset", or id with action = "out" or "in".
 static esp_err_t passage_post(httpd_req_t *r)
 {
     if (!authorized(r) || !same_origin(r)) return ESP_OK;
     char body[128];
     if (!read_form(r, body, sizeof body)) return message(r, "400 Bad Request", "Invalid request", "Unexpected form.", 0);
-    char id_text[12] = "", slot_text[4] = "", action[8] = "";
+    char id_text[12] = "", action[8] = "";
     bool too_long = false;
     form_get(body, "id", id_text, sizeof id_text, &too_long);
-    form_get(body, "slot", slot_text, sizeof slot_text, &too_long);
     form_get(body, "action", action, sizeof action, &too_long);
     uint32_t id = strtoul(id_text, NULL, 10);
-    long slot = strtol(slot_text, NULL, 10);
     if (!strcmp(action, "reset")) {
         bridge_reset_calibration();
-    } else if (id && !strcmp(action, "pet") && slot_text[0] && slot >= 0 && slot <= FLAP_NOT_A_PET) {
-        bridge_assign_chip(id, (int)slot);
     } else if (id && (!strcmp(action, "out") || !strcmp(action, "in"))) {
         bridge_label_passage(id, action[0] == 'o');
     } else {
-        return message(r, "400 Bad Request", "Invalid request", "Choose a pet or a direction.", 0);
+        return message(r, "400 Bad Request", "Invalid request", "Choose a direction.", 0);
     }
     return back_to_status(r);
 }
@@ -735,7 +683,49 @@ static esp_err_t location_post(httpd_req_t *r)
     if (too_long || slot < 1 || slot > FLAP_MAX_PETS)
         return message(r, "400 Bad Request", "Invalid request", "Choose a pet and a position.", 0);
     bridge_set_pet_location((int)slot, location);
-    return back_to(r, "/config");    // shows the new position
+    return back_to_status(r);
+}
+
+// ---- commands to the flap (station mode only) ----
+
+// Form fields: lock = a lock mode; chips = "read"; pet = a slot, with access = an access
+// name chosen in its list; or the curfew form: its times lock_at and unlock_at, with
+// curfew = "on" or "off" when that button was pressed.
+static esp_err_t command_post(httpd_req_t *r)
+{
+    if (!authorized(r) || !same_origin(r)) return ESP_OK;
+    char body[64], value[16] = "", unlock_at[8] = "";
+    bool too_long = false, ok = false;
+    if (!read_form(r, body, sizeof body)) return message(r, "400 Bad Request", "Invalid request", "Unexpected form.", 0);
+    if (form_get(body, "lock", value, sizeof value, &too_long)) {
+        int mode = flap_lock_from_name(value);
+        if ((ok = mode >= 0)) bridge_set_lock(mode);
+    } else if (form_get(body, "chips", value, sizeof value, &too_long)) {
+        if ((ok = !strcmp(value, "read"))) bridge_read_chips();
+    } else if (form_get(body, "lock_at", value, sizeof value, &too_long)) {
+        uint16_t lo, hi;
+        form_get(body, "unlock_at", unlock_at, sizeof unlock_at, &too_long);
+        if (!flap_parse_hhmm(value, &lo) || !flap_parse_hhmm(unlock_at, &hi))
+            return message(r, "400 Bad Request", "Invalid request", "Curfew times must be HH:MM.", 0);
+        bool pressed = form_get(body, "curfew", value, sizeof value, &too_long);
+        bool on = pressed && !strcmp(value, "on");
+        if ((ok = !pressed || on || !strcmp(value, "off"))) {
+            // saving the times, or turning the curfew on, also writes them into the flap
+            bridge_set_curfew_times(lo, hi, !pressed || on);
+            if (pressed) bridge_set_curfew(on);
+        }
+    } else {
+        char choice[12] = "";
+        if (form_get(body, "pet", value, sizeof value, &too_long) &&
+            form_get(body, "access", choice, sizeof choice, &too_long)) {
+            long slot = strtol(value, NULL, 10);
+            int access = flap_access_from_name(choice);
+            ok = !too_long && access >= 0 && slot >= 1 && slot <= FLAP_MAX_PETS;
+            if (ok) bridge_set_pet_access((int)slot, access);
+        }
+    }
+    if (!ok || too_long) return message(r, "400 Bad Request", "Invalid request", "Unknown command.", 0);
+    return back_to_status(r);
 }
 
 // ---- listening mode (station mode only) ----
@@ -795,6 +785,7 @@ static void start_server(void)
         { .uri = "/location",   .method = HTTP_POST, .handler = location_post },
         { .uri = "/listen",     .method = HTTP_POST, .handler = listen_post },
         { .uri = "/log/clear",  .method = HTTP_POST, .handler = log_clear_post },
+        { .uri = "/command",    .method = HTTP_POST, .handler = command_post },
     };
     for (size_t i = 0; i < sizeof common / sizeof common[0]; i++) httpd_register_uri_handler(server, &common[i]);
     if (s_ap_mode) {

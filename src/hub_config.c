@@ -52,7 +52,7 @@ hub_cfg_t g_cfg;
 #define STR_FIELDS(X) \
     X("w5s", wifi5_ssid) X("w5p", wifi5_pass) X("cc", country) \
     X("mqh", mqtt_host) X("mqu", mqtt_user) X("mqw", mqtt_pass) X("mqpre", mqtt_prefix) X("mqdis", disc_prefix) \
-    X("pets", pets) X("chips", chips) X("cflk", cf_lock) X("cfun", cf_unlock) X("tz", tz) X("ntp", ntp) X("adm", ota_pass)
+    X("pets", pets) X("chips", chips) X("ignored", ignored) X("cflk", cf_lock) X("cfun", cf_unlock) X("tz", tz) X("ntp", ntp) X("adm", ota_pass)
 
 #define SET_STR(field, value) strlcpy(g_cfg.field, value, sizeof g_cfg.field)
 

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Install the session keystream used to encrypt commands.
@@ -14,6 +15,10 @@ bool hub_queue_lock(uint8_t mode);
 bool hub_queue_write(uint16_t reg, uint8_t value);
 // Forget the session key.
 void hub_clear_key(void);
+// Queue a command made with record.h, sent as the reply to the next check-in. False if a
+// command is still waiting, or in listening mode. A background command gives way to the
+// next one, and its progress is not reported to the bridge.
+bool hub_queue_record(const uint8_t *frame, size_t n, bool background);
 // Text log line, kept for the status page.
 void hub_log_str(const char *ev, const char *t);
 

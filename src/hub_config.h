@@ -24,8 +24,9 @@ typedef struct {
     // Flap
     char pets[272];             // "1:Luna,2:Milo"
     char chips[200];            // chip numbers by slot, "1:250268500000001"
+    char ignored[136];          // chips of forgotten pets, "250268500000001,0a1b2c3d4e"
     bool toggle_on_in;
-    char cf_lock[6];            // curfew fallback, "HH:MM"
+    char cf_lock[6];            // curfew times, "HH:MM"
     char cf_unlock[6];
     // Clock
     char tz[48];                // POSIX TZ string

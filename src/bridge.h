@@ -19,16 +19,33 @@ void bridge_start(void);
 
 // Non-blocking, safe from any task (ignored before bridge_start).
 void bridge_on_frame(const uint8_t *p, int n);
+// A command another hub sends to the flap, heard in listening mode (flap_hear_command).
+void bridge_on_hub_frame(const uint8_t *p, int n);
 void bridge_on_tx(bool acked);
-// Calibration of the passages of long reports, see flap_assign_chip and flap_label_passage.
-void bridge_assign_chip(uint32_t passage, int slot);
+// Calibration of the passages of long reports, see flap_label_passage.
 void bridge_label_passage(uint32_t passage, bool going_out);
 void bridge_reset_calibration(void);
 // Adds the pet of a chip number read from the flap, see flap_add_pet.
 void bridge_add_pet(const uint8_t number[FLAP_CHIP_LEN], const char *name);
+// Renames a pet; an empty name forgets it (flap_rename_pet).
+void bridge_rename_pet(int slot, const char *name);
+// The curfew times, in minutes of the day (flap_set_curfew_times); write: also into a flap
+// keeping its own curfew (flap_write_curfew).
+void bridge_set_curfew_times(uint16_t lock_min, uint16_t unlock_min, bool write);
 // Sets the location of a pet by hand: FLAP_LOC_INSIDE or FLAP_LOC_OUTSIDE, see flap_set_pet_location.
 void bridge_set_pet_location(int slot, int location);
+// Commands to the flap: a FLAP_LOCK_* mode, the curfew, and what a pet may do. Their
+// failure is reported like that of an MQTT command.
+void bridge_set_lock(int mode);
+void bridge_set_curfew(bool on);
+// Sets the access of a pet (FLAP_ACCESS_*).
+void bridge_set_pet_access(int slot, int access);
+// The flap has connected, or come back after a silence (flap_connected).
+void bridge_on_connect(void);
+// Reads the chips of the memory of the flap now (flap_read_chips).
+void bridge_read_chips(void);
 
 void bridge_get_status(bridge_status_t *out);
-// A passage as published over MQTT and listed by the web page. The caller frees it.
+// A passage as published over MQTT and listed by the web page, which both leave out the
+// records without a chip. The caller frees it.
 cJSON *bridge_passage_json(const flap_t *f, const flap_passage_t *p);

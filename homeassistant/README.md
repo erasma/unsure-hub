@@ -4,7 +4,7 @@ The hub creates its entities in Home Assistant by itself, with MQTT Discovery (s
 
 ## Dashboard section
 
-[`dashboard-card.yaml`](dashboard-card.yaml) is a section with the location and flip button of the first two pets, the lock mode, the curfew, the battery and the last event.
+[`dashboard-card.yaml`](dashboard-card.yaml) is a section with the location of the first two pets and the lists correcting it, the lock mode, the curfew, the battery and the last event.
 
 Add its tiles to your dashboard, and change the slot numbers to match your pets. The tiles show the names set on the hub.
 

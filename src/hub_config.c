@@ -5,46 +5,8 @@
 #include "esp_mac.h"
 #include "nvs.h"
 
-#if __has_include("secrets.h")
-#include "secrets.h"
-#endif
-
-#ifndef WIFI5_SSID
-#define WIFI5_SSID ""
-#endif
-#ifndef WIFI5_PASS
-#define WIFI5_PASS ""
-#endif
-#ifndef WIFI_COUNTRY
-#define WIFI_COUNTRY "GB"
-#endif
-#ifndef MQTT_HOST
-#define MQTT_HOST ""
-#endif
-#ifndef MQTT_PORT
-#define MQTT_PORT 1883
-#endif
-#ifndef MQTT_USER
-#define MQTT_USER ""
-#endif
-#ifndef MQTT_PASS
-#define MQTT_PASS ""
-#endif
-#ifndef PETS
-#define PETS ""
-#endif
-#ifndef CHIPS
-#define CHIPS ""
-#endif
-#ifndef TIMEZONE
-#define TIMEZONE "CET-1CEST,M3.5.0,M10.5.0/3"
-#endif
-#ifndef NTP_SERVER
-#define NTP_SERVER "pool.ntp.org"
-#endif
-#ifndef OTA_PASS
-#define OTA_PASS ""
-#endif
+#define DEFAULT_TZ  "CET-1CEST,M3.5.0,M10.5.0/3"
+#define DEFAULT_NTP "pool.ntp.org"
 
 hub_cfg_t g_cfg;
 
@@ -53,8 +15,6 @@ hub_cfg_t g_cfg;
     X("w5s", wifi5_ssid) X("w5p", wifi5_pass) X("cc", country) \
     X("mqh", mqtt_host) X("mqu", mqtt_user) X("mqw", mqtt_pass) X("mqpre", mqtt_prefix) X("mqdis", disc_prefix) \
     X("pets", pets) X("chips", chips) X("ignored", ignored) X("cflk", cf_lock) X("cfun", cf_unlock) X("tz", tz) X("ntp", ntp) X("adm", ota_pass)
-
-#define SET_STR(field, value) strlcpy(g_cfg.field, value, sizeof g_cfg.field)
 
 void cfg_save(void)
 {
@@ -73,30 +33,13 @@ void cfg_save(void)
 
 void cfg_load(void)
 {
+    // nothing is compiled in: with nothing saved, the hub opens its setup access point
     memset(&g_cfg, 0, sizeof g_cfg);
-    SET_STR(wifi5_ssid, WIFI5_SSID);
-    SET_STR(wifi5_pass, WIFI5_PASS);
-    SET_STR(country, WIFI_COUNTRY);
-    SET_STR(mqtt_host, MQTT_HOST);
-    SET_STR(mqtt_user, MQTT_USER);
-    SET_STR(mqtt_pass, MQTT_PASS);
-    SET_STR(pets, PETS);
-    SET_STR(chips, CHIPS);
-    SET_STR(tz, TIMEZONE);
-    SET_STR(ntp, NTP_SERVER);
-    SET_STR(ota_pass, OTA_PASS);
-    g_cfg.mqtt_port = MQTT_PORT;
-
-#ifdef HUB_EUI64_INIT
-    uint8_t def_mac[8] = HUB_EUI64_INIT;
-    memcpy(g_cfg.hub_mac, def_mac, 8);
-#else
     uint8_t base_mac[6] = { 0 };
     esp_read_mac(base_mac, ESP_MAC_WIFI_STA);
     g_cfg.hub_mac[0] = 0x80; g_cfg.hub_mac[1] = 0x1f; g_cfg.hub_mac[2] = 0x12;
     g_cfg.hub_mac[3] = 0xff; g_cfg.hub_mac[4] = 0xfe;
     g_cfg.hub_mac[5] = base_mac[3]; g_cfg.hub_mac[6] = base_mac[4]; g_cfg.hub_mac[7] = base_mac[5];
-#endif
 
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
@@ -146,8 +89,8 @@ void cfg_sanitize(hub_cfg_t *c)
     if (!c->disc_prefix[0]) strcpy(c->disc_prefix, "homeassistant");
     if (!c->cf_lock[0]) strcpy(c->cf_lock, "18:30");
     if (!c->cf_unlock[0]) strcpy(c->cf_unlock, "06:00");
-    if (!c->tz[0]) strlcpy(c->tz, TIMEZONE, sizeof c->tz);
-    if (!c->ntp[0]) strlcpy(c->ntp, NTP_SERVER, sizeof c->ntp);
+    if (!c->tz[0]) strlcpy(c->tz, DEFAULT_TZ, sizeof c->tz);
+    if (!c->ntp[0]) strlcpy(c->ntp, DEFAULT_NTP, sizeof c->ntp);
 }
 
 bool cfg_is_ready(void)

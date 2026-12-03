@@ -7,7 +7,7 @@
 // directly to MQTT / Home Assistant (bridge.c); settings are on the web interface
 // (web_ui.c) and firmware updates use the ArduinoOTA protocol (ota.c).
 //
-// First boot (empty NVS, no compiled secrets.h):
+// First boot (empty NVS):
 //   Starts open Wi-Fi AP "SureFlap-hub" -> http://192.168.4.1/ to configure
 //   Wi-Fi, MQTT and time zone (persisted in NVS across OTAs).
 

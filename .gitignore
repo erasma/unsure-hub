@@ -6,7 +6,6 @@ sdkconfig.old
 sdkconfig.esp32c5*
 managed_components/
 dependencies.lock
-src/secrets.h
 
 # IDE & OS files
 .idea/

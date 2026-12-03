@@ -69,17 +69,13 @@ Or with ESP-IDF 5.5: `idf.py set-target esp32c5 && idf.py build flash monitor`.
 
 ### 2. Configure the Hub
 
-1. Join the open Wi-Fi network **`SureFlap-hub`** (2.4 GHz). A captive portal should open the configuration page; otherwise open **`http://192.168.4.1/`**. If your device cannot join the network, compile the settings into the firmware with [`secrets.h`](#secrets-h) instead.
+1. Join the open Wi-Fi network **`SureFlap-hub`** (2.4 GHz). A captive portal should open the configuration page; otherwise open **`http://192.168.4.1/`**.
 2. Fill in Wi-Fi (a 5 GHz network), country code, MQTT server and credentials, time zone and an **OTA password**, then save. The pets are named on the status page, once the flap has told about them.
 
 Afterwards the hub's page is at **`http://unsure-hub.local/`** (or its IP address): live status, **Configuration** (`/config`) and restart. Configuration and restart are protected by HTTP Basic authentication (user `admin`, password = OTA password). Settings are stored in NVS flash and survive updates.
 
 * **Time zone:** a POSIX TZ string (default `CET-1CEST,M3.5.0,M10.5.0/3`, central Europe; UK: `GMT0BST,M3.5.0/1,M10.5.0`). It must match the flap clock. A flap previously connected to an official hub keeps its clock in UTC: use `UTC0` (times and curfew are then in UTC).
 * **Hub radio address:** leave it unchanged, unless the flap [takes over from a previous hub](#take-over).
-
-<a id="secrets-h"></a>
-
-**Optional `secrets.h`:** copy `src/secrets.h.example` to `src/secrets.h` (git-ignored) to compile default settings into the firmware. They apply as long as the hub has saved nothing in flash. It saves all its settings at once, from the configuration page or when a pet, the curfew times or the listening mode change: the stored values then win.
 
 ### 3. Connect the Cat Flap
 
@@ -168,10 +164,9 @@ Keep in mind:
 
 Some flaps report their passages in [long reports](docs/PROTOCOL.md#long-reports). The **Passages** section of the status page lists them, newest first; the actions on it are protected by the same password as the configuration.
 
-1. Let the pets go through the flap. The hub finds how to read their chip numbers, and **Pets** on the status page offers each unknown chip with its number: type the name and press **Add this pet**. With the [command key](#command-key), a record without a chip, which follows most passages, tells it at once. Otherwise, to tell which key is right, the hub waits for the passages of two pets whose microchips start with the code of your country (the Wi-Fi country code) or of a manufacturer, or for several passages of one.
-2. Names and numbers can also be compiled in, with `PETS` and `CHIPS` of `secrets.h`: 15 digits for a microchip (as on the pet's papers, dots and spaces allowed), 10 hexadecimal digits for other tags. With such a number, the first passage is enough. The records without a chip, once recognised, are left out of the list.
-3. With the [command key](#command-key) of the session, the hub reads the direction by itself. A pet which did not go through, such as one only looking through the flap, stays where it was, and the last event reads **did not go through**. Otherwise, on a line matching a passage you saw, press **It went out** or **It came in**. The opposite direction is deduced.
-4. The following passages update the pet's location and the last event, in the web page and in Home Assistant.
+1. Let the pets go through the flap. The hub finds how to read their chip numbers, and **Pets** on the status page offers each unknown chip with its number: type the name and press **Add this pet**. With the [command key](#command-key), a record without a chip, which follows most passages, tells it at once. Otherwise, to tell which key is right, the hub waits for the passages of two pets whose microchips start with the code of your country (the Wi-Fi country code) or of a manufacturer, or for several passages of one. The records without a chip, once recognised, are left out of the list.
+2. With the [command key](#command-key) of the session, the hub reads the direction by itself. A pet which did not go through, such as one only looking through the flap, stays where it was, and the last event reads **did not go through**. Otherwise, on a line matching a passage you saw, press **It went out** or **It came in**. The opposite direction is deduced.
+3. The following passages update the pet's location and the last event, in the web page and in Home Assistant.
 
 A line headed **record 2** (second event of one report) has so far always been a record without a chip. With the command key, the hub leaves them out once the same one has followed two different pets going through; until then they read **Unknown chip**. Should one name a pet, it has its own direction values, which the command key does not reach: tell its direction once too. After a new pairing the pets are recognised again by themselves; only the directions must be told again, or the command key captured again.
 
@@ -249,6 +244,7 @@ The hub publishes the messages of its protocol decoding on the `sureflap/debug` 
   * no frame received: bring the ESP32 closer to the flap and press its settings button once (the green light shows the connection mode);
   * only `beaconreq`, or `start` repeated while failed transmissions increase: the flap probably does not hear the replies; bring the ESP32 closer to it.
 * **Forgotten OTA password:** erase the flash over USB (`pio run -t erase`, then `pio run -t upload`) and configure the hub again. All settings and the flap state are lost.
+* **Factory reset over Wi-Fi:** write `factory reset` in a text file and send it as a file system image with the OTA password: `python espota.py -i <hub address> -a <OTA password> -s -f reset.txt` (`espota.py` is in `.pio/packages/framework-arduinoespressif32/tools`). The hub erases all its settings and the flap state, command key included, then starts as on first use: the `SureFlap-hub` access point.
 * **Commands fail asking to capture the key in listening mode:** a flap using records has no command key yet, or has started a new session (batteries, pairing, another hub): [capture its key](#command-key).
 * **Lock commands fail with `waiting for key verification`, or the log says `Holding key`:** by design, the hub waits to confirm the flap's clock across an even and an odd hour before enabling writes, so a wrong time zone or drifted clock can never flip a lock mode. Check the time zone setting, that the hub shows the right time, and that the flap clock matched it when pairing.
 * **Lock commands confirm in HA, but the physical pins don't move:** make sure the flap's physical rotary dial is in **Position 1 (Unlocked)** — other dial positions override wireless lock commands. Also check battery voltage (below `4.9 V` the motor can stall).
@@ -297,7 +293,6 @@ gcc -std=gnu11 -Wall -Wextra -Werror -I src src/listen.c test/test_listen.c -o t
 | `src/hub_config.c` | configuration stored in flash |
 | `src/ota.c` | ArduinoOTA-compatible updates |
 | `src/debug_log.c`, `src/status_led.c` | debug log of the status page, status LED |
-| `src/secrets.h.example` | optional settings compiled into the firmware |
 | `data/` | web interface, embedded in the firmware |
 | `test/` | tests of the plain C modules, run on the computer |
 | `homeassistant/` | dashboard section and automations, with their installation notes |

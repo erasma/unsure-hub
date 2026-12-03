@@ -6,10 +6,14 @@
 //        key      = PBKDF2-HMAC-SHA256(sha256(password), "nonce:cnonce", 10000), in hex
 //   4. hub  -> host       "OK", then the hub connects to <host_tcp_port> over TCP
 //   5. the host streams the image, the hub answers each block with the byte count, then "OK"
+// With --spiffs (command 100), as the hub has no file system, a file holding "factory reset"
+// erases the settings and the flap state instead (receive_reset).
 #include "ota.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
@@ -22,17 +26,22 @@
 #include "mbedtls/pkcs5.h"
 #include "mbedtls/sha256.h"
 #include "mdns.h"
+#include "nvs_flash.h"
 #include "hub_config.h"
 
 #define OTA_UDP_PORT       3232
 #define CMD_FLASH          0
+#define CMD_RESET          100      // espota.py --spiffs
 #define CMD_AUTH           200
 #define PBKDF2_ITERATIONS  10000
+#define RESET_TEXT         "factory reset"
+#define RESET_MAX_SIZE     64       // so that a file system image is never taken for it
 
 static const char *TAG = "ota";
 
 typedef struct {
     struct sockaddr_in host;
+    int command;            // CMD_FLASH or CMD_RESET
     int tcp_port;
     unsigned size;
     char md5[33];
@@ -131,6 +140,28 @@ static const char *receive_image(int s, const invite_t *inv)
     return NULL;
 }
 
+// Receives a request to erase the settings: RESET_TEXT, whatever the case and the spaces or
+// line ends around it. Returns NULL if it is one, else the reason.
+static const char *receive_reset(int s, const invite_t *inv)
+{
+    char text[RESET_MAX_SIZE + 1];
+    unsigned got = 0;
+    while (got < inv->size) {
+        int n = recv(s, text + got, inv->size - got, 0);
+        if (n <= 0) return "ERROR: transfer interrupted";
+        got += (unsigned)n;
+    }
+    text[got] = '\0';
+    char *start = text;
+    while (isspace((unsigned char)*start)) start++;
+    size_t len = strlen(start);
+    while (len && isspace((unsigned char)start[len - 1])) len--;
+    if (len != strlen(RESET_TEXT) || strncasecmp(start, RESET_TEXT, len) != 0) {
+        return "ERROR: not a factory reset request";
+    }
+    return NULL;
+}
+
 static void run_update(const invite_t *inv)
 {
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -146,7 +177,7 @@ static void run_update(const invite_t *inv)
         return;
     }
     ESP_LOGW(TAG, "receiving %u bytes", inv->size);
-    const char *error = receive_image(s, inv);
+    const char *error = inv->command == CMD_RESET ? receive_reset(s, inv) : receive_image(s, inv);
     send_text(s, error ? error : "OK");
     vTaskDelay(pdMS_TO_TICKS(500));
     close(s);
@@ -154,7 +185,13 @@ static void run_update(const invite_t *inv)
         ESP_LOGW(TAG, "%s", error);
         return;
     }
-    ESP_LOGW(TAG, "update installed, restarting");
+    if (inv->command == CMD_RESET) {
+        // the hub then starts as on first use, with its setup access point
+        ESP_LOGW(TAG, "factory reset: erasing the settings and the flap state, restarting");
+        nvs_flash_erase();
+    } else {
+        ESP_LOGW(TAG, "update installed, restarting");
+    }
     esp_restart();
 }
 
@@ -181,13 +218,17 @@ static void ota_task(void *arg)
         int cmd = -1;
         if (sscanf(msg, "%d", &cmd) != 1) continue;
 
-        if (cmd == CMD_FLASH) {
-            invite_t next = { .host = from };
+        if (cmd == CMD_FLASH || cmd == CMD_RESET) {
+            invite_t next = { .host = from, .command = cmd };
             if (sscanf(msg, "%*d %d %u %32s", &next.tcp_port, &next.size, next.md5) != 3 ||
                 next.tcp_port < 1 || next.tcp_port > 65535 || strlen(next.md5) != 32) continue;
             if (!g_cfg.ota_pass[0]) {
                 // espota prints this answer (69 bytes at most)
                 reply(s, &from, "OTA disabled: set an OTA password on the hub web page");
+                continue;
+            }
+            if (cmd == CMD_RESET && (next.size == 0 || next.size > RESET_MAX_SIZE)) {
+                reply(s, &from, "No file system: send a file holding \"factory reset\"");
                 continue;
             }
             uint8_t random[32];

@@ -251,6 +251,7 @@ static cJSON *status_json(const bridge_status_t *s)
         cJSON_AddNullToObject(o, "command_key");
     }
     add_opt_string(o, "chip_reading", f->list.status);
+    add_opt_string(o, "time_set", f->time_set.status);
     cJSON *clock = cJSON_AddObjectToObject(o, "flap_clock");
     add_opt_string(clock, "synced_at", f->clock.synced ? f->clock.synced_at : NULL);
     cJSON_AddBoolToObject(clock, "key_proven", flap_key_proven(f));
@@ -644,7 +645,8 @@ static esp_err_t pet_post(httpd_req_t *r)
     return back_to_status(r);
 }
 
-// Form fields: action = "reset", or id with action = "out" or "in".
+// Form fields: action = "reset", or id with action = "out", "in", "not-out" (read inside, it
+// did not go out) or "not-in" (read outside, it did not come in).
 static esp_err_t passage_post(httpd_req_t *r)
 {
     if (!authorized(r) || !same_origin(r)) return ESP_OK;
@@ -655,10 +657,18 @@ static esp_err_t passage_post(httpd_req_t *r)
     form_get(body, "id", id_text, sizeof id_text, &too_long);
     form_get(body, "action", action, sizeof action, &too_long);
     uint32_t id = strtoul(id_text, NULL, 10);
-    if (!strcmp(action, "reset")) {
+    static const struct { const char *action; flap_dir_t dir; } told[] = {
+        { "out", FLAP_DIR_OUT }, { "in", FLAP_DIR_IN },
+        { "not-out", FLAP_DIR_STAYED_IN }, { "not-in", FLAP_DIR_STAYED_OUT },
+    };
+    int dir = -1;
+    for (size_t i = 0; i < sizeof told / sizeof told[0]; i++) {
+        if (!strcmp(action, told[i].action)) dir = told[i].dir;
+    }
+    if (!too_long && !strcmp(action, "reset")) {
         bridge_reset_calibration();
-    } else if (id && (!strcmp(action, "out") || !strcmp(action, "in"))) {
-        bridge_label_passage(id, action[0] == 'o');
+    } else if (!too_long && id && dir >= 0) {
+        bridge_label_passage(id, (flap_dir_t)dir);
     } else {
         return message(r, "400 Bad Request", "Invalid request", "Choose a direction.", 0);
     }
@@ -688,7 +698,8 @@ static esp_err_t location_post(httpd_req_t *r)
 
 // ---- commands to the flap (station mode only) ----
 
-// Form fields: lock = a lock mode; chips = "read"; pet = a slot, with access = an access
+// Form fields: lock = a lock mode; chips = "read"; time = "set"; remove = a slot, to remove the
+// chip of its pet from the flap; pet = a slot, with access = an access
 // name chosen in its list; or the curfew form: its times lock_at and unlock_at, with
 // curfew = "on" or "off" when that button was pressed.
 static esp_err_t command_post(httpd_req_t *r)
@@ -702,6 +713,11 @@ static esp_err_t command_post(httpd_req_t *r)
         if ((ok = mode >= 0)) bridge_set_lock(mode);
     } else if (form_get(body, "chips", value, sizeof value, &too_long)) {
         if ((ok = !strcmp(value, "read"))) bridge_read_chips();
+    } else if (form_get(body, "time", value, sizeof value, &too_long)) {
+        if ((ok = !strcmp(value, "set"))) bridge_set_time();
+    } else if (form_get(body, "remove", value, sizeof value, &too_long)) {
+        long slot = strtol(value, NULL, 10);
+        if ((ok = !too_long && slot >= 1 && slot <= FLAP_MAX_PETS)) bridge_remove_chip((int)slot);
     } else if (form_get(body, "lock_at", value, sizeof value, &too_long)) {
         uint16_t lo, hi;
         form_get(body, "unlock_at", unlock_at, sizeof unlock_at, &too_long);

@@ -45,8 +45,11 @@ function accessForm(pet, ready) {
     const button = element('button', {type: 'submit', name: 'pet', value: pet.slot, disabled: !known || !ready,
         className: 'btn btn-light btn-small'}, 'Set');
     button.dataset.pet = pet.name;
+    const remove = element('button', {type: 'submit', name: 'remove', value: pet.slot, disabled: !known || !ready,
+        className: 'btn btn-light btn-small', title: 'Remove the chip from the memory of the flap'}, 'Remove');
+    remove.dataset.pet = pet.name;
     return element('form', {method: 'POST', action: '/command',
-        title: known ? '' : 'The flap has not told where it keeps this chip'}, select, button);
+        title: known ? '' : 'The flap has not told where it keeps this chip'}, select, button, remove);
 }
 
 // The name of a pet, in a field changing it.
@@ -152,6 +155,9 @@ function showControls(s) {
     const reading = s.chip_reading === 'reading';
     document.getElementById('chips-button').disabled = !s.command_key?.ready || reading;
     setText('chips-state', reading ? 'reading, a few minutes' : s.chip_reading ?? 'read when the flap connects');
+    document.getElementById('time-controls').hidden = !s.command_key;
+    document.getElementById('time-button').disabled = !s.command_key?.ready;
+    setText('time-state', s.time_set ?? 'sends what the other hub sends: UTC, no time zone');
 }
 
 function element(tag, attributes, ...children) {
@@ -181,12 +187,12 @@ function showChips(id, chips, label) {
     list.replaceChildren(...chips.map(chip => chipRow(chip, label)));
 }
 
-// A passage of the flap, with buttons telling its direction where the hub cannot read it.
+// A passage of the flap, with a list telling its direction where the hub cannot read it.
 function passageRow(passage) {
     const who = passage.pet ?? 'Unknown chip';
     const record = passage.record > 1 ? `, record ${passage.record}` : '';
     const direction = {in: 'came in', out: 'went out'}[passage.direction]
-        ?? (passage.direction_read ? 'did not go through' : 'direction unknown');
+        ?? passage.direction ?? 'direction unknown';
     const row = element('div', {className: 'passage'},
         element('p', {},
             element('strong', {}, `${passage.time ?? '--:--:--'} ${who}`),
@@ -194,12 +200,15 @@ function passageRow(passage) {
             element('span', {className: 'muted'},
                 `(chip ${passage.chip_number ?? passage.chip}, code ${passage.code}${record})`)));
     // the direction bytes of other records mean nothing: only those of a pet calibrate them
-    if (passage.slot && !passage.direction_read) {
-        const button = (value, label) => element('button',
-            {type: 'submit', name: 'action', value, className: 'btn btn-light btn-small'}, label);
+    if (passage.slot && !passage.direction) {
+        const option = (value, label) => element('option', {value}, label);
         row.append(element('form', {method: 'POST', action: '/passage'},
             element('input', {type: 'hidden', name: 'id', value: passage.id}),
-            button('out', 'It went out'), button('in', 'It came in')));
+            element('select', {name: 'action', required: true, ariaLabel: 'What the pet did'},
+                element('option', {value: '', selected: true, disabled: true}, 'What did it do?'),
+                option('out', 'It went out'), option('in', 'It came in'),
+                option('not-out', 'It did not go out'), option('not-in', 'It did not come in')),
+            element('button', {type: 'submit', className: 'btn btn-light btn-small'}, 'Set')));
     }
     return row;
 }
@@ -217,11 +226,12 @@ function showCalibration(calibration) {
 
 let shownPassages = '';
 
-// Rebuilt only on a change, and never while a button is being pressed.
+// Rebuilt only on a change, and never while a direction is being told.
 function showPassages(s) {
     const list = document.getElementById('passages');
     const content = JSON.stringify(s.passages);
-    if (content === shownPassages || list.contains(document.activeElement)) return;
+    const chosen = [...list.querySelectorAll('select')].some(select => select.value);
+    if (content === shownPassages || chosen || list.contains(document.activeElement)) return;
     shownPassages = content;
     if (s.passages.length) list.replaceChildren(...s.passages.map(passageRow));
     else list.textContent = 'Nothing since the hub started';
@@ -367,6 +377,12 @@ document.getElementById('pets').addEventListener('submit', event => {
         && !confirm(`Forget ${event.submitter.dataset.pet}: its name, chip and position? Its chip is then `
             + 'ignored: reading the flap no longer adds it, and Ignored chips can add it back.')) {
         event.preventDefault();
+    }
+    if (event.submitter?.name === 'remove'
+        && !confirm(`Remove ${event.submitter.dataset.pet} from the flap? Its chip is deleted from the memory of `
+            + 'the flap, so the pet cannot use it until it is added again with its button. The pet stays here.')) {
+        event.preventDefault();
+        return;
     }
     const select = event.target.elements.access;
     if ((select?.value === 'Keep Out' || select?.value === 'Locked')

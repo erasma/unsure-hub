@@ -58,6 +58,11 @@
                     disabled>Read the chips of the flap</button>
             <span class="muted" id="chips-state"></span>
         </form>
+        <form method="POST" action="/command" class="controls" id="time-controls" hidden>
+            <button type="submit" class="btn btn-light btn-small" name="time" value="set" id="time-button"
+                    disabled>Set the time of the flap</button>
+            <span class="muted" id="time-state"></span>
+        </form>
         <div id="new-chips"></div>
         <details id="ignored-chips" hidden>
             <summary class="muted">Ignored chips</summary>

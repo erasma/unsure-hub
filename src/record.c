@@ -9,10 +9,13 @@
 #define TYPE_SETTING  0x11
 #define TYPE_REQUEST  0x01
 
-// lengths of the records of a report: an acknowledgement, a battery, a passage or state
+// lengths of the records of a report: an acknowledgement, the echo of a time or register
+// command, a battery, a passage or state, a curfew
 #define ACK_RECORD     11
+#define ECHO_RECORD    13
 #define BATTERY_RECORD 24
 #define LONG_RECORD    30
+#define CURFEW_RECORD  52
 // plausible voltages of the four cells of a flap, in millivolts
 #define BATTERY_MIN    1000
 #define BATTERY_MAX    10000
@@ -149,6 +152,21 @@ static bool solve(const uint8_t *s, int64_t s_at, const uint8_t *r, int64_t r_at
     return true;
 }
 
+int rec_first_record(const rec_learn_t *l, const uint8_t *b, size_t n)
+{
+    if (!l->head.valid || n < 19 || n > 127 || b[0] != 0x01 || !same_session(l->setting, b) ||
+        (uint8_t)(b[4] ^ l->head.k4) != (uint8_t)(n - 2)) {
+        return -1;
+    }
+    uint8_t length = b[6] ^ l->head.k6, type = b[7] ^ l->head.k7;
+    if (length == LONG_RECORD && type == REC_PASSAGE) return REC_FIRST_PASSAGE;
+    if (length == LONG_RECORD || length == ACK_RECORD || length == ECHO_RECORD || length == RECORD_LEN ||
+        length == BATTERY_RECORD || length == CURFEW_RECORD) {
+        return REC_FIRST_OTHER;
+    }
+    return -1;
+}
+
 void rec_hear_report(rec_learn_t *l, const uint8_t *b, size_t n, int64_t utc)
 {
     if (n <= REC_SETTING_LEN || b[0] != 0x01 || !l->has_setting || !same_session(l->setting, b)) return;
@@ -166,6 +184,10 @@ bool rec_hear_command(rec_learn_t *l, const uint8_t *b, size_t n, int64_t utc, r
         memcpy(l->setting, b, REC_SETTING_LEN);
         l->setting_at = utc;
         l->has_setting = true;
+        l->head.valid = true;
+        l->head.k4 = b[4] ^ (REC_SETTING_LEN - 2);
+        l->head.k6 = b[6] ^ TYPE_SETTING;
+        l->head.k7 = b[7];
         return false;
     }
     if (!l->has_setting || b[2] != l->setting[2] || b[3] != l->setting[3]) return false;
@@ -255,6 +277,12 @@ void rec_build_list_request(const rec_key_t *key, uint16_t number, int64_t utc, 
     build(key, TYPE_REQUEST, number, utc, data, sizeof data, out);
 }
 
+void rec_build_time(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t out[REC_TIME_LEN])
+{
+    const uint8_t data[5] = { 0, 0, 0, 0, 0x03 };
+    build(key, REC_TIME, number, utc, data, sizeof data, out);
+}
+
 void rec_build_ack(const rec_key_t *key, uint16_t record, int64_t utc, uint8_t out[REC_ACK_LEN])
 {
     const uint8_t data[3] = { TYPE_SETTING, 0, 0 };
@@ -285,19 +313,27 @@ bool rec_read_answer(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t 
     return true;
 }
 
-bool rec_read_ack(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number)
+bool rec_read_ack_of(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number, uint8_t type)
 {
     uint8_t p[REC_KEY_LEN] = { 0 };
     if (n != REC_BARE_ACK_LEN || !open_report(key, b, n, p)) return false;
     return p[6] == ACK_RECORD && p[7] == TYPE_ACK && !p[8] && p[9] == (uint8_t)number &&
-           p[10] == (uint8_t)(number >> 8) && p[15] == TYPE_SETTING;
+           p[10] == (uint8_t)(number >> 8) && p[15] == type;
+}
+
+bool rec_read_ack(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number)
+{
+    return rec_read_ack_of(key, b, n, number, TYPE_SETTING);
 }
 
 int rec_report_type(const rec_key_t *key, const uint8_t *b, size_t n)
 {
     uint8_t p[REC_KEY_LEN] = { 0 };
     if (!open_report(key, b, n, p) || p[8]) return -1;
-    if (p[6] != ACK_RECORD && p[6] != RECORD_LEN && p[6] != LONG_RECORD) return -1;
+    if (p[6] != ACK_RECORD && p[6] != ECHO_RECORD && p[6] != RECORD_LEN && p[6] != BATTERY_RECORD &&
+        p[6] != LONG_RECORD && p[6] != CURFEW_RECORD) {
+        return -1;
+    }
     return p[7];
 }
 

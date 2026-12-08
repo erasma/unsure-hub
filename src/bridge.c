@@ -30,7 +30,7 @@ static const char *TAG = "bridge";
 typedef enum { MSG_FRAME, MSG_TX, MSG_TX_ACK, MSG_REPUBLISH, MSG_SET_LOCK, MSG_RENAME,
                MSG_PASSAGE_DIR, MSG_CALIB_RESET, MSG_ADD_PET, MSG_SET_LOCATION,
                MSG_HUB_FRAME, MSG_SET_ACCESS, MSG_SET_CURFEW, MSG_CURFEW_TIMES, MSG_CONNECTED,
-               MSG_READ_CHIPS } msg_type_t;
+               MSG_READ_CHIPS, MSG_SET_TIME, MSG_REMOVE_CHIP } msg_type_t;
 
 typedef struct {
     uint8_t type;
@@ -218,7 +218,6 @@ cJSON *bridge_passage_json(const flap_t *f, const flap_passage_t *p)
     cJSON_AddNumberToObject(o, "slot", slot);
     add_opt_str(o, "pet", name);
     add_opt_str(o, "direction", dir < 0 ? NULL : flap_dir_name(dir));
-    cJSON_AddBoolToObject(o, "direction_read", p->dir_read);
     uint8_t number[FLAP_CHIP_LEN];
     char text[FLAP_CHIP_TEXT] = "";
     if (flap_passage_number(f, p, number)) flap_format_chip(number, text);
@@ -665,11 +664,11 @@ void bridge_on_tx(bool acked)
 }
 
 // MSG_PASSAGE_DIR: the passage id followed by the direction.
-void bridge_label_passage(uint32_t passage, bool going_out)
+void bridge_label_passage(uint32_t passage, flap_dir_t dir)
 {
     uint8_t data[sizeof passage + 1];
     memcpy(data, &passage, sizeof passage);
-    data[sizeof passage] = going_out ? FLAP_DIR_OUT : FLAP_DIR_IN;
+    data[sizeof passage] = (uint8_t)dir;
     post(MSG_PASSAGE_DIR, data, sizeof data);
 }
 
@@ -729,6 +728,17 @@ void bridge_on_connect(void)
 void bridge_read_chips(void)
 {
     post(MSG_READ_CHIPS, NULL, 0);
+}
+
+void bridge_remove_chip(int slot)
+{
+    const uint8_t data = (uint8_t)slot;
+    post(MSG_REMOVE_CHIP, &data, 1);
+}
+
+void bridge_set_time(void)
+{
+    post(MSG_SET_TIME, NULL, 0);
 }
 
 void bridge_set_pet_access(int slot, int access)
@@ -900,6 +910,17 @@ static void bridge_task(void *arg)
             case MSG_READ_CHIPS:
                 if (hub_listening()) flap_refuse_chips(&s_flap, "the hub is in listening mode");
                 else flap_read_chips(&s_flap, now_ms());
+                break;
+            case MSG_REMOVE_CHIP:
+                if (hub_listening()) {
+                    flap_refuse_removal(&s_flap, m.data[0], "the hub is in listening mode");
+                } else {
+                    flap_request_removal(&s_flap, m.data[0], now_ms());
+                }
+                break;
+            case MSG_SET_TIME:
+                if (hub_listening()) flap_refuse_time(&s_flap, "the hub is in listening mode");
+                else flap_set_time(&s_flap, now_ms());
                 break;
             case MSG_SET_CURFEW:
                 if (hub_listening()) {

@@ -307,6 +307,90 @@ static void test_direction_and_battery(void)
     CHECK(!rec_read_battery(&key, power, 57, &millivolts) && millivolts == 6126);
 }
 
+static void test_other_types_and_time_command(void)
+{
+    change_t c = change(0x0154, 0x11, 0x0154, UTC);
+    rec_key_t key = { 0 };
+    CHECK(hear(&c, UTC, 5, 5, &key));
+
+    // the first record of a report, whatever its type: the echo of a register or time command,
+    // a curfew, what the flap sends when a pet is added, a battery
+    static const struct { uint8_t length, type; size_t n; } records[] = {
+        { 13, REC_REGISTER, 33 }, { 13, REC_TIME, 33 }, { 52, REC_CURFEW, 59 }, { 18, REC_LEARNT, 59 },
+        { 24, 0x0c, 57 }, { 30, 0x0d, 38 }, { 11, 0x00, 30 },
+    };
+    for (size_t i = 0; i < sizeof records / sizeof *records; i++) {
+        uint8_t report_b[127], p[127] = { 0 };
+        p[4] = (uint8_t)(records[i].n - 2);
+        p[5] = 0x91;
+        p[6] = records[i].length;
+        p[7] = records[i].type;
+        seal(report_b, records[i].n, p, false);
+        CHECK(rec_report_type(&key, report_b, records[i].n) == records[i].type);
+    }
+    uint8_t odd[38], o[38] = { [4] = 36, [5] = 0x91, [6] = 29, [7] = REC_PASSAGE };    // no such length
+    seal(odd, 38, o, false);
+    CHECK(rec_report_type(&key, odd, 38) == -1);
+
+    // the time command is the one the official hub sent: a type 07 record, its five data bytes
+    uint8_t built[REC_TIME_LEN], plain[REC_TIME_LEN];
+    rec_build_time(&key, 0x0c0d, UTC + 10, built);
+    CHECK(built[0] == 1 && built[1] == 0 && built[2] == (HDR[0] ^ 0x07) && built[3] == HDR[1]);
+    for (int i = 4; i < REC_TIME_LEN; i++) plain[i] = built[i] ^ stream(i);
+    uint8_t when[4], check = 0xb9;
+    rec_pack_time(UTC + 10, when);
+    CHECK(plain[4] == REC_TIME_LEN - 2 && plain[6] == REC_TIME && plain[7] == 0);
+    CHECK(plain[8] == 0x0d && plain[9] == 0x0c && !memcmp(plain + 10, when, 4));
+    const uint8_t data[5] = { 0, 0, 0, 0, 0x03 };
+    CHECK(!memcmp(plain + 14, data, 5));
+    for (int i = 4; i < REC_TIME_LEN; i++) {
+        if (i != 5) check ^= plain[i];
+    }
+    CHECK(check == 0);      // the checksum makes the XOR of the plain bytes 0xb9
+
+    // the flap acknowledges it with the number of the command and the type
+    uint8_t answer[REC_BARE_ACK_LEN], a[REC_BARE_ACK_LEN] = { [4] = 17, [5] = 0x91, [6] = 11, [9] = 0x0d,
+                                                              [10] = 0x0c, [15] = REC_TIME };
+    seal(answer, sizeof answer, a, false);
+    CHECK(rec_read_ack_of(&key, answer, sizeof answer, 0x0c0d, REC_TIME));
+    CHECK(!rec_read_ack_of(&key, answer, sizeof answer, 0x0c0d, 0x11) && !rec_read_ack(&key, answer, sizeof answer, 0x0c0d));
+    CHECK(!rec_read_ack_of(&key, answer, sizeof answer, 0x0c0e, REC_TIME));
+}
+
+static void test_first_record_told_from_a_setting_command(void)
+{
+    rec_learn_t l = { 0 };
+    uint8_t s[25], r[38] = { 0 }, p[38] = { [4] = 36, [5] = 0x91, [6] = 30, [7] = REC_PASSAGE };
+    CHECK(rec_first_record(&l, r, 38) == -1);            // no command heard yet
+    setting(s, REC_FLAP, REC_KEEP_IN, 0, REC_FLAP_END, 0x0cea, UTC);
+    CHECK(!rec_hear_command(&l, s, 25, UTC + 3, NULL));
+    seal(r, 38, p, false);
+    CHECK(rec_first_record(&l, r, 38) == REC_FIRST_PASSAGE);
+    CHECK(rec_first_record(&l, r, 37) == -1);            // not the length it says
+    p[7] = 0x0d;                                         // the state of the flap, same length
+    seal(r, 38, p, false);
+    CHECK(rec_first_record(&l, r, 38) == REC_FIRST_OTHER);
+    // the echo of a setting, with an acknowledgement after it, and a curfew or a battery
+    static const uint8_t lengths[] = { 18, 11, 13, 24, 52 };
+    for (size_t i = 0; i < sizeof lengths; i++) {
+        p[6] = lengths[i];
+        p[7] = 0x11;
+        seal(r, 38, p, false);
+        CHECK(rec_first_record(&l, r, 38) == REC_FIRST_OTHER);
+    }
+    p[6] = 29;                                           // no kind of record
+    seal(r, 38, p, false);
+    CHECK(rec_first_record(&l, r, 38) == -1);
+    p[6] = 30;
+    p[7] = REC_PASSAGE;
+    seal(r, 38, p, false);
+    r[3] ^= 1;                                           // another session
+    CHECK(rec_first_record(&l, r, 38) == -1);
+    r[3] ^= 1;
+    r[4] ^= 1;                                           // its length is not the one it hides
+    CHECK(rec_first_record(&l, r, 38) == -1);
+}
+
 static void test_garbage_is_safe(void)
 {
     rec_learn_t l = { 0 };
@@ -334,6 +418,8 @@ int main(void)
     test_read_and_build();
     test_list_request_answer_and_ack();
     test_direction_and_battery();
+    test_other_types_and_time_command();
+    test_first_record_told_from_a_setting_command();
     test_garbage_is_safe();
     printf("All record tests passed\n");
     return 0;

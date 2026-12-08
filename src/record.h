@@ -17,6 +17,13 @@
 #define REC_BARE_ACK_LEN 19      // a report which only acknowledges a command
 #define REC_PLACES       32      // chips the flap can hold, from place 1; place 0 is itself
 #define REC_PASSAGE      0x13    // type of the record of a passage
+// types of the other records the official hub and the flap exchange (see "Records" and
+// "Pairing and deleting a pet" in docs/PROTOCOL.md)
+#define REC_TIME         0x07    // command, data 00 00 00 00 03: what the hub sends after a change
+#define REC_REGISTER     0x09    // command, data 0b f4 01 00 00 seen; the flap echoes it
+#define REC_CURFEW       0x12    // command and echo, 4 entries of start, end, state
+#define REC_LEARNT       0x16    // sent by the flap when a pet is added with its button
+#define REC_TIME_LEN     20      // the command above
 #define REC_TARGET_LEN   7       // chip number and chip type, or the flap itself
 #define REC_KEY_LEN      25      // keystream bytes of a setting command; 0..3 and 5 unused
 
@@ -27,12 +34,21 @@
 #define REC_UNLOCKED     0x06
 #define REC_OUTDOOR      0x02
 #define REC_INDOOR       0x03     // as REC_KEEP_IN
+// the value of the setting which removes a chip from the memory of the flap, as the official hub
+// writes it. Only the XOR of this byte and the last one (0) was read in three captures: it is
+// 0x19, taken as the value with a last byte of 0 like any setting of a chip, and not yet
+// tried from this hub
+#define REC_DELETED      0x19
 // a chip also takes REC_KEEP_OUT and REC_LOCKED: never seen from another hub, tried from
 // this one
 
 // direction of a passage
 #define REC_WENT_OUT     0x0000
 #define REC_CAME_IN      0x0101
+// a pet read at the flap which did not go through: looking out, or kept in
+#define REC_STAYED_IN    0x0200
+// looking in, or kept out
+#define REC_STAYED_OUT   0x0201
 #define REC_NO_CHIP      0x02     // its low byte in every record seen without a chip
 
 // the target of the settings of the flap itself, and the byte ending them
@@ -67,8 +83,20 @@ typedef struct {
         bool used;
     } reports[REC_REPORTS];
     unsigned next;
+    struct {                    // what the setting command gives of the key, before it is solved
+        bool valid;
+        uint8_t k4, k6, k7;     // the bytes hiding the length, the length of the first record and its type
+    } head;
 } rec_learn_t;
 
+// The first record of a report of the session of the setting command heard last, told without
+// the key: a setting command is always a record of type 11, so it gives the bytes of the key
+// which hide the length and the type of the first record of the reports of that session. This
+// tells a passage from the echo of a setting, which no passage has to be made of.
+#define REC_FIRST_PASSAGE 0
+#define REC_FIRST_OTHER   1
+// -1 if it is not a report of that session, or its first record is of an unknown kind.
+int rec_first_record(const rec_learn_t *l, const uint8_t *b, size_t n);
 // A report of the flap heard at utc (seconds since 1970).
 void rec_hear_report(rec_learn_t *l, const uint8_t *b, size_t n, int64_t utc);
 // A command of the other hub heard at utc. True if it completes the key of its session,
@@ -94,6 +122,9 @@ bool rec_read_answer(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t 
 // Whether a report only acknowledges the setting command of that number: all the flap
 // answers to a setting which changes nothing.
 bool rec_read_ack(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number);
+// The same for a command of another type, such as REC_TIME: the flap answers it with that
+// acknowledgement, which names the type of the command.
+bool rec_read_ack_of(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number, uint8_t type);
 // The type of the first record of a report, -1 if it cannot be read.
 int rec_report_type(const rec_key_t *key, const uint8_t *b, size_t n);
 // The direction of the passage a report starts with, its bytes 23..24: REC_WENT_OUT,
@@ -102,6 +133,11 @@ int rec_report_type(const rec_key_t *key, const uint8_t *b, size_t n);
 int rec_read_direction(const rec_key_t *key, const uint8_t *b, size_t n);
 // The battery voltage a report starts with. False for any other report or another session.
 bool rec_read_battery(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t *millivolts);
+
+// The command the official hub sends to the flap after a change of its time zone or of its
+// curfew: a record of type REC_TIME whose data are 00 00 00 00 03. The meaning of the last byte
+// is not known, and the time of the record is that of the hub, in UTC.
+void rec_build_time(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t out[REC_TIME_LEN]);
 
 // The time as the flap writes it: little endian year-2000:6, month:4, day:5, hour:5,
 // minute:6, second:6, in UTC.

@@ -298,7 +298,8 @@ table.pets td {
 .controls select,
 .controls input,
 #pets select,
-#pets input {
+#pets input,
+.passage select {
     padding: 6px;
     border: 1px solid var(--line);
     border-radius: 9px

@@ -67,7 +67,7 @@ static bool on_record(void *ctx, const uint8_t *frame, size_t n, bool background
         memcpy(spy.background, frame, n);
         return true;
     }
-    CHECK(n == REC_SETTING_LEN);
+    CHECK(n == REC_SETTING_LEN || n == REC_TIME_LEN);
     spy.records++;
     memcpy(spy.record, frame, n);
     return true;
@@ -924,6 +924,64 @@ static void test_records_without_chip_move_nobody_and_reset(void)
     CHECK(f.dirty && flap_passage_slot(&f, newest(&f)) == 0 && flap_passage_dir(&f, &f.passages[0]) == -1);
 }
 
+// The calibration is the key of the direction bytes: a pet which did not go through is read too.
+static void test_calibration_reads_a_pet_which_stays(void)
+{
+    flap_t f = make_numbered();
+    send_pets_and_blank(&f, 1, 0x60);
+    CHECK(flap_label_passage(&f, 1, FLAP_DIR_OUT));
+    send_one(&f, 4, MILO, 0x60, 60000);
+    CHECK(spy.events == 1 && f.st.location[1] == FLAP_LOC_OUTSIDE);
+    CHECK(!flap_label_passage(&f, 4, FLAP_DIR_IN));        // already read
+
+    // read on the outside, it did not come in: it stays there, and the event tells it
+    const record_t outside = { 5, MILO, 0x62, 0x41 };
+    send_long(&f, &outside, 1, at(14, 2, 0), 120000);
+    CHECK(flap_passage_dir(&f, newest(&f)) == FLAP_DIR_STAYED_OUT);
+    CHECK(spy.events == 2 && f.st.location[1] == FLAP_LOC_OUTSIDE);
+    CHECK(f.st.last_event.slot == 2 && f.st.last_event.dir == FLAP_DIR_STAYED_OUT);
+    char text[80];
+    flap_format_event(&f, &f.st.last_event, text, sizeof text);
+    CHECK(strstr(text, "Milo did not come in"));
+    CHECK(!flap_label_passage(&f, 5, FLAP_DIR_OUT));       // it must not calibrate
+    // read on the inside, it did not go out
+    const record_t inside = { 6, LUNA, 0x62, 0x40 };
+    send_long(&f, &inside, 1, at(14, 3, 0), 180000);
+    CHECK(spy.events == 3 && f.st.last_event.slot == 1 && f.st.last_event.dir == FLAP_DIR_STAYED_IN);
+    flap_format_event(&f, &f.st.last_event, text, sizeof text);
+    CHECK(strstr(text, "Luna did not go out"));
+    CHECK(f.st.location[0] == FLAP_LOC_UNKNOWN);           // still where it was
+
+    // the value of a record without a chip tells nothing
+    send_one(&f, 7, MILO, 0x62, 240000);                   // 02 02
+    CHECK(flap_passage_dir(&f, newest(&f)) == -1 && spy.events == 3);
+    // another one is read as well: nothing is left to tell
+    send_one(&f, 8, MILO, 0x64, 300000);                   // 04 04
+    CHECK(flap_passage_dir(&f, newest(&f)) == FLAP_DIR_NOT_THROUGH && spy.events == 4);
+    CHECK(f.st.location[1] == FLAP_LOC_OUTSIDE && !flap_label_passage(&f, 8, FLAP_DIR_OUT));
+}
+
+// A pet read without going through tells the calibration as well, from either side.
+static void test_calibration_told_by_a_pet_which_stays(void)
+{
+    const struct { int out1; flap_dir_t dir; } told[] = {
+        { 0x40, FLAP_DIR_STAYED_IN }, { 0x41, FLAP_DIR_STAYED_OUT },
+    };
+    for (int i = 0; i < 2; i++) {
+        flap_t f = make_numbered();
+        send_pets_and_blank(&f, 1, 0x60);                  // going out is 60 40
+        const record_t stay = { 4, MILO, 0x62, told[i].out1 };
+        send_long(&f, &stay, 1, at(14, 1, 0), 60000);
+        CHECK(flap_passage_dir(&f, newest(&f)) == -1);
+        CHECK(!flap_label_passage(&f, 4, FLAP_DIR_NOT_THROUGH));
+        CHECK(flap_label_passage(&f, 4, told[i].dir));
+        CHECK(flap_passage_dir(&f, newest(&f)) == (int)told[i].dir);
+        CHECK(flap_passage_dir(&f, &f.passages[0]) == FLAP_DIR_OUT);
+        send_one(&f, 5, MILO, 0x61, 120000);
+        CHECK(spy.events == 1 && f.st.location[1] == FLAP_LOC_INSIDE);
+    }
+}
+
 static void test_calibration_belongs_to_a_session_and_survives_reboots(void)
 {
     flap_t f = make_numbered();
@@ -1483,6 +1541,31 @@ static const uint8_t TAG[REC_TARGET_LEN] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x00,
 // microchip 250000000000009
 static const uint8_t MICROCHIP[REC_TARGET_LEN] = { 0x09, 0x00, 0x00, 0x00, 0x80, 0x3e, 0x01 };
 
+// A pet added with the button of the flap is announced by a record of type 16.
+static void test_pet_added_at_the_flap_makes_the_hub_read_its_memory(void)
+{
+    flap_t f = make_records(true);
+    uint8_t p[59] = { 0 };
+    p[6] = 18;
+    p[7] = REC_LEARNT;
+    feed_report(&f, p, sizeof p, 1000);
+    CHECK(f.list.wanted && spy.passages == 0);
+    flap_tick(&f, utc_at(UTC), 1000 + FLAP_LIST_WAIT_MS - 1);
+    CHECK(spy.backgrounds == 0);
+    flap_tick(&f, utc_at(UTC), 1000 + FLAP_LIST_WAIT_MS);
+    CHECK(spy.backgrounds == 1 && !strcmp(f.list.status, "reading"));
+
+    // reported again while the memory is read: nothing starts over
+    feed_report(&f, p, sizeof p, 30000);
+    CHECK(f.list.step == 1 && spy.backgrounds == 1);
+
+    // another type of record at that length is no such pet
+    flap_t g = make_records(true);
+    p[7] = 0x11;
+    feed_report(&g, p, sizeof p, 1000);
+    CHECK(!g.list.wanted);
+}
+
 static void test_chips_read_after_the_flap_connects(void)
 {
     flap_t f = make_records(true);
@@ -1654,15 +1737,125 @@ static void test_chip_reading_without_answer_or_key(void)
     CHECK(spy.backgrounds == 0 && !h.list.wanted);
 }
 
-// A report which only acknowledges the command of that number.
-static void feed_bare_ack(flap_t *f, unsigned number, int64_t ms)
+// A report which only acknowledges the command of that number and type.
+static void feed_ack_of(flap_t *f, unsigned number, uint8_t type, int64_t ms)
 {
     uint8_t p[REC_BARE_ACK_LEN] = { 0 };
     p[6] = 11;
     p[9] = (uint8_t)number;
     p[10] = (uint8_t)(number >> 8);
-    p[15] = 0x11;
+    p[15] = type;
     feed_report(f, p, sizeof p, ms);
+}
+
+static void feed_bare_ack(flap_t *f, unsigned number, int64_t ms)
+{
+    feed_ack_of(f, number, 0x11, ms);
+}
+
+// The time command is the one of the official hub, and the flap acknowledges it.
+static void test_set_time_is_sent_and_acknowledged(void)
+{
+    flap_t f = make_records(true);
+    flap_set_time(&f, 0);
+    CHECK(spy.records == 1 && f.time_set.pending && f.st.records.key.number == 101);
+    CHECK(!strcmp(f.time_set.status, "sent, waiting for the flap"));
+    uint8_t plain[REC_TIME_LEN];
+    for (int i = 4; i < REC_TIME_LEN; i++) plain[i] = spy.record[i] ^ key(i);
+    CHECK(plain[6] == REC_TIME && plain[8] == 101 && plain[18] == 0x03 && !plain[14] && !plain[17]);
+
+    // another command waits for it, and an acknowledgement of another type or number is not it
+    flap_request_lock(&f, FLAP_LOCK_KEEP_IN, 100);
+    CHECK(spy.records == 1 && spy.failures == 1);
+    feed_ack_of(&f, 101, 0x11, 1000);
+    feed_ack_of(&f, 100, REC_TIME, 1000);
+    CHECK(f.time_set.pending);
+    feed_ack_of(&f, 101, REC_TIME, 5000);
+    CHECK(!f.time_set.pending && !strcmp(f.time_set.status, "acknowledged at 12:42:00 UTC"));
+    flap_request_lock(&f, FLAP_LOCK_KEEP_IN, 6000);
+    CHECK(spy.records == 2);
+}
+
+// The chip of a pet removed from the memory of the flap, as the official hub removes it.
+static void test_chip_removed_from_the_flap(void)
+{
+    flap_t f = make_records(true);
+    flap_request_removal(&f, 2, 0);
+    CHECK(spy.records == 0 && spy.failures == 1 && strstr(f.cmd_status, "where it keeps this chip"));
+    flap_request_removal(&f, 7, 0);     // no such pet
+    CHECK(spy.failures == 1);
+
+    const uint8_t target[REC_TARGET_LEN] = { 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x00, 0x03 };
+    uint8_t b[64];
+    size_t n = setting_report(b, &f.st.records.key, target, REC_OUTDOOR, 6);
+    flap_handle_frame(&f, b, n, utc_at(UTC), 0);
+    CHECK(flap_pet_access(&f, 2) == 0);
+
+    flap_request_removal(&f, 2, 1000);
+    flap_request_removal(&f, 2, 1100);      // asked again: nothing more
+    rec_setting_t s;
+    CHECK(spy.records == 1 && rec_read_command(&f.st.records.key, spy.record, 25, &s));
+    CHECK(!memcmp(s.target, target, REC_TARGET_LEN) && s.value == REC_DELETED && s.place == 6 && !s.end);
+    CHECK(!strcmp(f.cmd_status, "removing Milo from the flap") && f.pending_pet == 2);
+    flap_request_access(&f, 2, FLAP_ACCESS_INDOOR, 1200);      // waits for it
+    CHECK(spy.records == 1 && spy.failures == 2);
+
+    // all the flap may answer is an acknowledgement; the pet stays configured here
+    feed_bare_ack(&f, 101, 5000);
+    CHECK(!f.pending_pet && flap_pet_access(&f, 2) == -1 && flap_pet_known(&f, 2) && spy.failures == 2);
+
+    // the flap reporting the removal as a record is as good, and no access is made of its value
+    n = setting_report(b, &f.st.records.key, target, REC_OUTDOOR, 6);
+    flap_handle_frame(&f, b, n, utc_at(UTC + 10), 10000);
+    flap_request_removal(&f, 2, 11000);
+    n = setting_report(b, &f.st.records.key, target, REC_DELETED, 6);
+    flap_handle_frame(&f, b, n, utc_at(UTC + 15), 15000);
+    CHECK(!f.pending_pet && flap_pet_access(&f, 2) == -1 && !strcmp(f.cmd_status, "confirmed"));
+
+    // no answer at all leaves the access as it was
+    n = setting_report(b, &f.st.records.key, target, REC_INDOOR, 6);
+    flap_handle_frame(&f, b, n, utc_at(UTC + 20), 20000);
+    flap_request_removal(&f, 2, 21000);
+    flap_tick(&f, utc_at(UTC + 60), 21000 + FLAP_CMD_TIMEOUT_MS);
+    CHECK(!f.pending_pet && strstr(f.cmd_status, "timeout") && flap_pet_access(&f, 2) == 1);
+}
+
+// Another hub removing a chip, heard in listening mode, is no access either.
+static void test_removal_heard_from_another_hub(void)
+{
+    flap_t f = make_records(true);
+    const uint8_t target[REC_TARGET_LEN] = { 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x00, 0x03 };
+    uint8_t b[64];
+    size_t n = setting_report(b, &f.st.records.key, target, REC_INDOOR, 6);
+    flap_handle_frame(&f, b, n, utc_at(UTC), 0);
+    CHECK(flap_pet_access(&f, 2) == 1);
+    rec_setting_t gone = { .value = REC_DELETED, .place = 6, .number = 0x0cf1 };
+    memcpy(gone.target, target, REC_TARGET_LEN);
+    uint8_t command[REC_SETTING_LEN];
+    rec_build(&f.st.records.key, &gone, UTC, command);
+    flap_hear_command(&f, command, sizeof command, utc_at(UTC));
+    CHECK(flap_pet_access(&f, 2) == -1);
+}
+
+static void test_set_time_failures(void)
+{
+    flap_t f = make_records(true);
+    spy.record_busy = true;
+    flap_set_time(&f, 0);
+    CHECK(strstr(f.time_set.status, "waiting") && !f.time_set.pending && f.st.records.key.number == 100);
+    spy.record_busy = false;
+    flap_set_time(&f, 0);
+    flap_tick(&f, utc_at(UTC + 40), FLAP_CMD_TIMEOUT_MS);
+    CHECK(!f.time_set.pending && strstr(f.time_set.status, "no answer"));
+    flap_tick(&f, (flap_time_t){ 0 }, 0);
+    flap_set_time(&f, 0);
+    CHECK(strstr(f.time_set.status, "clock") && spy.records == 1);
+    flap_tick(&f, utc_at(UTC), 0);
+    f.st.records.key.hdr[1] ^= 1;        // the flap has another session now
+    flap_set_time(&f, 0);
+    CHECK(strstr(f.time_set.status, "session") && spy.records == 1);
+    flap_refuse_time(&f, "the hub is in listening mode");
+    CHECK(!strcmp(f.time_set.status, "failed: the hub is in listening mode"));
 }
 
 // The flap only acknowledges a setting which changes nothing.
@@ -1785,11 +1978,11 @@ static void test_records_passages_move_pets_without_calibration(void)
     const int moves = spy.pet_publishes;
     feed_passage(&f, 6, MILO, 0x0200, 30000);
     CHECK(spy.events == 4 && spy.pet_publishes == moves && f.st.location[1] == FLAP_LOC_OUTSIDE);
-    CHECK(newest(&f)->dir_read && flap_passage_dir(&f, newest(&f)) == -1);
-    CHECK(f.st.last_event.slot == 2 && f.st.last_event.dir == FLAP_DIR_NOT_THROUGH);
+    CHECK(newest(&f)->dir_read && flap_passage_dir(&f, newest(&f)) == FLAP_DIR_STAYED_IN);
+    CHECK(f.st.last_event.slot == 2 && f.st.last_event.dir == FLAP_DIR_STAYED_IN);
     char text[80];
     flap_format_event(&f, &f.st.last_event, text, sizeof text);
-    CHECK(strstr(text, "Milo did not go through"));
+    CHECK(strstr(text, "Milo did not go out"));
 
     // nothing to tell about a direction which is read
     CHECK(!flap_label_passage(&f, newest(&f)->id, FLAP_DIR_OUT) && !f.st.calib.out_known);
@@ -1997,6 +2190,8 @@ int main(void)
     test_long_report_labelled_when_coming_in();
     test_long_report_repeats_and_second_record();
     test_records_without_chip_move_nobody_and_reset();
+    test_calibration_reads_a_pet_which_stays();
+    test_calibration_told_by_a_pet_which_stays();
     test_calibration_belongs_to_a_session_and_survives_reboots();
     test_chip_numbers_parsing();
     test_chips_recognised_by_number();
@@ -2025,6 +2220,11 @@ int main(void)
     test_chip_reading_leaves_ignored_chips_out();
     test_chip_reading_goes_on_when_a_passage_joins_a_report();
     test_records_unchanged_setting_is_confirmed();
+    test_set_time_is_sent_and_acknowledged();
+    test_set_time_failures();
+    test_chip_removed_from_the_flap();
+    test_removal_heard_from_another_hub();
+    test_pet_added_at_the_flap_makes_the_hub_read_its_memory();
     test_records_passages_move_pets_without_calibration();
     test_records_read_direction_is_not_questioned();
     test_records_chip_key_is_that_of_the_record_without_chip();

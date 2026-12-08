@@ -23,7 +23,7 @@ void bridge_on_frame(const uint8_t *p, int n);
 void bridge_on_hub_frame(const uint8_t *p, int n);
 void bridge_on_tx(bool acked);
 // Calibration of the passages of long reports, see flap_label_passage.
-void bridge_label_passage(uint32_t passage, bool going_out);
+void bridge_label_passage(uint32_t passage, flap_dir_t dir);
 void bridge_reset_calibration(void);
 // Adds the pet of a chip number read from the flap, see flap_add_pet.
 void bridge_add_pet(const uint8_t number[FLAP_CHIP_LEN], const char *name);
@@ -42,6 +42,10 @@ void bridge_set_curfew(bool on);
 void bridge_set_pet_access(int slot, int access);
 // The flap has connected, or come back after a silence (flap_connected).
 void bridge_on_connect(void);
+// Removes the chip of a pet from the memory of the flap (flap_request_removal).
+void bridge_remove_chip(int slot);
+// Sets the time of a flap using records (flap_set_time).
+void bridge_set_time(void);
 // Reads the chips of the memory of the flap now (flap_read_chips).
 void bridge_read_chips(void);
 

@@ -75,6 +75,8 @@ const char *flap_dir_name(int dir)
     case FLAP_DIR_OUT:       return "out";
     case FLAP_DIR_TRIED_OUT: return "tried to go out";
     case FLAP_DIR_LOOKED_IN: return "looked in";
+    case FLAP_DIR_STAYED_IN: return "did not go out";
+    case FLAP_DIR_STAYED_OUT: return "did not come in";
     default:                 return "did not go through";
     }
 }
@@ -740,10 +742,29 @@ int flap_pet_access(const flap_t *f, int slot)
     return a ? access_of_value(a->access) : -1;
 }
 
-// Remembers the place and the access of the chip of a setting.
+// The flap no longer holds this chip.
+static void forget_access(flap_t *f, const uint8_t *target)
+{
+    for (int i = 0; i < FLAP_MAX_PETS; i++) {
+        flap_access_t *a = &f->st.records.chips[i];
+        if (!a->access || memcmp(a->target, target, REC_TARGET_LEN)) continue;
+        int slot = slot_of_number(f, target);
+        memset(a, 0, sizeof *a);
+        f->dirty = true;
+        if (slot) publish(f, FLAP_PUB_PET, slot);
+        return;
+    }
+}
+
+// Remembers the place and the access of the chip of a setting, or that the flap lost the chip.
 static void note_access(flap_t *f, const rec_setting_t *s)
 {
-    if (!memcmp(s->target, REC_FLAP, REC_TARGET_LEN) || access_of_value(s->value) < 0) return;
+    if (!memcmp(s->target, REC_FLAP, REC_TARGET_LEN)) return;
+    if (s->value == REC_DELETED) {
+        forget_access(f, s->target);
+        return;
+    }
+    if (access_of_value(s->value) < 0) return;
     flap_access_t *entry = NULL;
     for (int i = 0; i < FLAP_MAX_PETS; i++) {    // the entry of the chip, else a free one
         flap_access_t *a = &f->st.records.chips[i];
@@ -765,7 +786,7 @@ static void note_access(flap_t *f, const rec_setting_t *s)
 // The name of the access a setting of that value gives.
 static const char *access_name(uint8_t value)
 {
-    return flap_access_name(access_of_value(value));
+    return value == REC_DELETED ? "removed" : flap_access_name(access_of_value(value));
 }
 
 // Reports an access request which failed or cannot be sent.
@@ -979,7 +1000,7 @@ static const char *send_setting(flap_t *f, rec_setting_t *s, int64_t now_ms)
 {
     if (!flap_command_key_ready(f)) return NO_KEY;
     if (!f->utc) return "the clock is not synchronised";
-    if (f->pending_target >= 0 || f->pending_pet) return "another command is waiting";
+    if (f->pending_target >= 0 || f->pending_pet || f->time_set.pending) return "another command is waiting";
     rec_key_t *key = &f->st.records.key;
     s->number = (uint16_t)(key->number + 1);
     uint8_t frame[REC_SETTING_LEN];
@@ -991,6 +1012,54 @@ static const char *send_setting(flap_t *f, rec_setting_t *s, int64_t now_ms)
     key->number = s->number;
     f->dirty = true;
     return NULL;
+}
+
+void flap_refuse_time(flap_t *f, const char *reason)
+{
+    snprintf(f->time_set.status, sizeof f->time_set.status, "failed: %s", reason);
+    flog(f, "TIME: %s", f->time_set.status);
+}
+
+void flap_set_time(flap_t *f, int64_t now_ms)
+{
+    const char *why = NULL;
+    rec_key_t *key = &f->st.records.key;
+    uint8_t frame[REC_TIME_LEN];
+    if (!flap_command_key_ready(f)) why = NO_KEY;
+    else if (!f->utc) why = "the clock is not synchronised";
+    else if (f->pending_target >= 0 || f->pending_pet || f->time_set.pending) why = "another command is waiting";
+    if (!why) {
+        rec_build_time(key, (uint16_t)(key->number + 1), f->utc, frame);
+        if (!f->ops.send_record || !f->ops.send_record(f->ops.ctx, frame, sizeof frame, false)) {
+            why = "another command is waiting";
+        }
+    }
+    if (why) {
+        flap_refuse_time(f, why);
+        return;
+    }
+    list_interrupt(f, now_ms);
+    key->number++;
+    f->dirty = true;
+    f->time_set.pending = true;
+    f->time_set.number = key->number;
+    f->time_set.deadline_ms = now_ms + FLAP_CMD_TIMEOUT_MS;
+    snprintf(f->time_set.status, sizeof f->time_set.status, "sent, waiting for the flap");
+    flog(f, "TIME: command %u sent", (unsigned)key->number);
+}
+
+// The acknowledgement of the time command in flight. True if the report is that.
+static bool hear_time_ack(flap_t *f, const uint8_t *b, size_t n)
+{
+    if (!f->time_set.pending || !rec_read_ack_of(&f->st.records.key, b, n, f->time_set.number, REC_TIME)) {
+        return false;
+    }
+    f->time_set.pending = false;
+    unsigned day = (unsigned)(f->utc % 86400);
+    snprintf(f->time_set.status, sizeof f->time_set.status, "acknowledged at %02u:%02u:%02u UTC", day / 3600,
+             day / 60 % 60, day % 60);
+    flog(f, "TIME: the flap acknowledged the command");
+    return true;
 }
 
 // Sends a lock mode to a flap using records. Returns why it cannot, or NULL.
@@ -1122,11 +1191,23 @@ static bool hear_bare_ack(flap_t *f, const uint8_t *b, size_t n)
     }
     if (f->pending_pet) {
         const flap_access_t *a = access_of(f, f->pending_pet);
-        if (!a || a->access != f->pending_access) return true;
         int slot = f->pending_pet;
-        f->pending_pet = 0;
-        flog(f, "ACCESS: unchanged, %s", access_name(a->access));
-        publish(f, FLAP_PUB_PET, slot);
+        if (f->pending_access == REC_DELETED) {
+            // the flap only acknowledges a removal: the chip is no longer in its memory
+            uint8_t target[REC_TARGET_LEN];
+            if (a) {
+                memcpy(target, a->target, sizeof target);
+                forget_access(f, target);
+            }
+            f->pending_pet = 0;
+            flog(f, "ACCESS: removed from the flap");
+            publish(f, FLAP_PUB_PET, slot);
+        } else {
+            if (!a || a->access != f->pending_access) return true;
+            f->pending_pet = 0;
+            flog(f, "ACCESS: unchanged, %s", access_name(a->access));
+            publish(f, FLAP_PUB_PET, slot);
+        }
     } else {
         if (f->st.lock_mode != f->pending_target) return true;
         f->pending_target = -1;
@@ -1176,10 +1257,9 @@ void flap_refuse_access(flap_t *f, int slot, int access, const char *reason)
     report_pet_failure(f, slot, ACCESS_VALUES[access], reason);
 }
 
-void flap_request_access(flap_t *f, int slot, int mode, int64_t now_ms)
+// Sends the setting of that value for the chip of a pet: an access, or its removal.
+static void request_chip(flap_t *f, int slot, uint8_t access, int64_t now_ms)
 {
-    if (!flap_pet_known(f, slot) || mode < 0 || mode >= FLAP_ACCESS_COUNT) return;
-    uint8_t access = ACCESS_VALUES[mode];
     if (f->pending_pet == slot && f->pending_access == access) return;    // already on its way
     const flap_access_t *a = access_of(f, slot);
     const char *why = NULL;
@@ -1202,8 +1282,25 @@ void flap_request_access(flap_t *f, int slot, int mode, int64_t now_ms)
     f->pet_deadline_ms = now_ms + FLAP_CMD_TIMEOUT_MS;
     char pet[FLAP_NAME_LEN];
     flap_pet_name(f, slot, pet, sizeof pet);
-    snprintf(f->cmd_status, sizeof f->cmd_status, "sending %s %s", pet, access_name(access));
+    if (access == REC_DELETED) snprintf(f->cmd_status, sizeof f->cmd_status, "removing %s from the flap", pet);
+    else snprintf(f->cmd_status, sizeof f->cmd_status, "sending %s %s", pet, access_name(access));
     publish(f, FLAP_PUB_LOCK, 0);
+}
+
+void flap_request_access(flap_t *f, int slot, int mode, int64_t now_ms)
+{
+    if (!flap_pet_known(f, slot) || mode < 0 || mode >= FLAP_ACCESS_COUNT) return;
+    request_chip(f, slot, ACCESS_VALUES[mode], now_ms);
+}
+
+void flap_refuse_removal(flap_t *f, int slot, const char *reason)
+{
+    if (flap_pet_known(f, slot)) report_pet_failure(f, slot, REC_DELETED, reason);
+}
+
+void flap_request_removal(flap_t *f, int slot, int64_t now_ms)
+{
+    if (flap_pet_known(f, slot)) request_chip(f, slot, REC_DELETED, now_ms);
 }
 
 // ---- flap clock synchronisation ----
@@ -1407,6 +1504,11 @@ void flap_tick(flap_t *f, flap_time_t t, int64_t now_ms)
         snprintf(reason, sizeof reason, "timeout waiting for flap (%s)", flap_lock_name(f->pending_target));
         fail_cmd(f, reason, -1);
     }
+    if (f->time_set.pending && now_ms >= f->time_set.deadline_ms) {
+        f->time_set.pending = false;
+        snprintf(f->time_set.status, sizeof f->time_set.status, "failed: no answer from the flap");
+        flog(f, "TIME: %s", f->time_set.status);
+    }
     schedule_tick(f, now_ms);
     clock_tick(f, t, now_ms);
     curfew_tick(f, t, now_ms);
@@ -1527,16 +1629,35 @@ int flap_passage_slot(const flap_t *f, const flap_passage_t *p)
     return is_blank(number) ? FLAP_NOT_A_PET : slot_of_number(f, number);
 }
 
+// The direction bytes of a passage in the clear (REC_WENT_OUT...), from the calibration of
+// its position: going out is zero, so what was received then is their key. False without it.
+static bool calibrated_way(const flap_t *f, const flap_passage_t *p, unsigned *way)
+{
+    const flap_calib_t *c = &f->st.calib;
+    if (memcmp(c->hdr, p->hdr, 2) || !(c->out_known & BIT_(p->pos))) return false;
+    const uint8_t *out = c->out[p->pos];
+    *way = (unsigned)((p->code[0] ^ out[0]) << 8 | (p->code[1] ^ out[1]));
+    return true;
+}
+
+// What direction bytes in the clear tell, -1 for a record without a chip: another value
+// still tells that the pet did not go through.
+static int dir_of_way(unsigned way)
+{
+    switch (way) {
+    case REC_WENT_OUT:   return FLAP_DIR_OUT;
+    case REC_CAME_IN:    return FLAP_DIR_IN;
+    case REC_STAYED_IN:  return FLAP_DIR_STAYED_IN;
+    case REC_STAYED_OUT: return FLAP_DIR_STAYED_OUT;
+    default:             return (way & 0xff) == REC_NO_CHIP ? -1 : FLAP_DIR_NOT_THROUGH;
+    }
+}
+
 int flap_passage_dir(const flap_t *f, const flap_passage_t *p)
 {
     if (p->dir_read) return p->dir;
-    const flap_calib_t *c = &f->st.calib;
-    if (memcmp(c->hdr, p->hdr, 2) || !(c->out_known & BIT_(p->pos))) return -1;
-    const uint8_t *out = c->out[p->pos];
-    if (p->code[0] == out[0] && p->code[1] == out[1]) return FLAP_DIR_OUT;
-    // coming in only differs from going out by the lowest bit, whatever the key
-    if (p->code[0] == (out[0] ^ 1) && p->code[1] == (out[1] ^ 1)) return FLAP_DIR_IN;
-    return -1;
+    unsigned way;
+    return calibrated_way(f, p, &way) ? dir_of_way(way) : -1;
 }
 
 static bool is_pet(int slot)
@@ -1584,16 +1705,22 @@ static void set_number(flap_t *f, int slot, const uint8_t number[FLAP_CHIP_LEN])
 bool flap_label_passage(flap_t *f, uint32_t id, flap_dir_t dir)
 {
     const flap_passage_t *p = passage_by_id(f, id);
-    // other records have direction bytes that mean nothing: they must not calibrate
-    if (!p || p->dir_read || !is_pet(flap_passage_slot(f, p)) || (dir != FLAP_DIR_IN && dir != FLAP_DIR_OUT)) {
-        return false;
+    unsigned way;
+    switch (dir) {
+    case FLAP_DIR_OUT:        way = REC_WENT_OUT; break;
+    case FLAP_DIR_IN:         way = REC_CAME_IN; break;
+    case FLAP_DIR_STAYED_IN:  way = REC_STAYED_IN; break;
+    case FLAP_DIR_STAYED_OUT: way = REC_STAYED_OUT; break;
+    default:                  return false;
     }
+    // other records have direction bytes that mean nothing: they must not calibrate
+    if (!p || flap_passage_dir(f, p) >= 0 || !is_pet(flap_passage_slot(f, p))) return false;
     flap_calib_t *c = calib_for(f, p);
-    uint8_t flip = dir == FLAP_DIR_IN;
-    c->out[p->pos][0] = p->code[0] ^ flip;
-    c->out[p->pos][1] = p->code[1] ^ flip;
+    // going out is zero: its value is the key of the direction bytes
+    c->out[p->pos][0] = p->code[0] ^ (uint8_t)(way >> 8);
+    c->out[p->pos][1] = p->code[1] ^ (uint8_t)way;
     c->out_known |= (uint8_t)BIT_(p->pos);
-    flog(f, "Passage %u was going %s: direction of record %u calibrated", (unsigned)id, flap_dir_name(dir),
+    flog(f, "Passage %u told as %s: direction of record %u calibrated", (unsigned)id, flap_dir_name(dir),
          p->pos + 1u);
     return true;
 }
@@ -1794,15 +1921,15 @@ int flap_add_pet(flap_t *f, const uint8_t number[FLAP_CHIP_LEN], const char *nam
     return slot;
 }
 
-// Moves the pet of a passage, once, if its chip and direction are known. A direction which
-// is read and is neither in nor out leaves it where it was, and the event tells it.
+// Moves the pet of a passage, once, if its chip and direction are known. A pet which did not
+// go through stays where it was, and the event tells it.
 static void apply_passage(flap_t *f, flap_passage_t *p, flap_time_t t)
 {
     int slot = flap_passage_slot(f, p), dir = flap_passage_dir(f, p);
-    if (p->dir_read && dir < 0) dir = FLAP_DIR_NOT_THROUGH;
     if (p->applied || !is_pet(slot) || dir < 0) return;
     p->applied = true;
-    emit_pet(f, t, (flap_dir_t)dir, slot, "", p->dir_read);
+    // read with the command key or the calibration: nothing is inferred
+    emit_pet(f, t, (flap_dir_t)dir, slot, "", true);
 }
 
 // The flap repeats a report until it is satisfied: a record counts once.
@@ -1836,7 +1963,7 @@ static void handle_long_report(flap_t *f, const uint8_t *b, size_t n, flap_time_
         format_time(p->time, t);
         int way = pos ? -1 : first_way;
         p->dir_read = way >= 0;
-        p->dir = way == REC_WENT_OUT ? FLAP_DIR_OUT : way == REC_CAME_IN ? FLAP_DIR_IN : -1;
+        p->dir = way < 0 ? -1 : dir_of_way((unsigned)way);
         note_chip(f, p);
         // With the command key, only what is read tells a record without a chip, as
         // comparing values may take a pet passing often for it
@@ -1914,13 +2041,24 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
     if (n < 12 || n > 127 || b[0] != 0x01) return;
     flap_session_t *s = learn_key(f, b, n, t);
     if (list_report(f, b, n, now_ms)) return;
+    if (hear_time_ack(f, b, n)) return;
     if (hear_bare_ack(f, b, n)) return;
     if (hear_report(f, b, n, t)) return;    // a setting, not passages
     if (hear_battery(f, b, n, t, now_ms)) return;
+    if (rec_report_type(&f->st.records.key, b, n) == REC_LEARNT) {
+        // a pet was added with the button of the flap, which then reports its chip: reading the
+        // memory gives its place and access, and adds it as a pet
+        flog(f, "CHIPS: a pet was added at the flap");
+        flap_connected(f, now_ms);
+        return;
+    }
     if (is_long_report(n)) {
         // with the command key, other records are told apart from passages
         int type = rec_report_type(&f->st.records.key, b, n);
         if (type >= 0 && type != REC_PASSAGE) return;
+        // without the key of the session, a setting command heard just before still tells the
+        // echo of a setting from a passage
+        if (type < 0 && rec_first_record(&f->learn, b, n) == REC_FIRST_OTHER) return;
         // learn_key made this session the active one; its byte 4 gives the length
         if (b[4] == (uint8_t)((n - 2) ^ f->st.sessions[f->st.active].k[4])) handle_long_report(f, b, n, t);
         return;

@@ -59,15 +59,15 @@ Each `state` topic holds a plain value, and the matching `attrs` topic a JSON ob
 {"pet":"Luna","slot":1,"direction":"in","flap_time":"18:22","inferred":false,"time":"18:22:47"}
 ```
 
-`direction` is `in`, `out`, `tried to go out` or `looked in`. A flap [using records](README.md#command-key) also reports a pet which `did not go through`, from either side.
+`direction` is `in`, `out`, `tried to go out` or `looked in`. A flap [using records](README.md#command-key) also reports a pet which it read and which stayed where it was: `did not go out` when read inside, `did not come in` when read outside, `did not go through` for a reading the hub cannot place.
 
 `<prefix>/passage` follows the list of the status page, for the flaps sending [long reports](README.md#passages): every line is published, whether its chip is that of a pet or not. A record known to have no chip is not:
 
 ```json
-{"id":12,"time":"18:22:47","record":1,"chip":"0123456789ab","code":"d15d","slot":1,"pet":"Luna","direction":"in","direction_read":true,"chip_number":"250268500000001"}
+{"id":12,"time":"18:22:47","record":1,"chip":"0123456789ab","code":"d15d","slot":1,"pet":"Luna","direction":"in","chip_number":"250268500000001"}
 ```
 
-`slot` is `0`, and `pet`, `direction` or `chip_number` are `null`, while they are unknown. `direction_read` tells that the [command key](README.md#command-key) gave the direction: a `null` one then means that the pet did not go through. The first passage after a pairing is published before the chip can be read. Filter on `pet` and `direction` in your automations.
+`slot` is `0`, and `pet`, `direction` or `chip_number` are `null`, while they are unknown. `direction` takes the values of the events, read with the [command key](README.md#command-key) or the calibration of the status page. The first passage after a pairing is published before the chip can be read. Filter on `pet` and `direction` in your automations.
 
 `<prefix>/command_failed` gives the `target` (a lock mode, a pet and its access, or `curfew times`), the `reason`, the `actual_lock_mode` and the `time`.
 

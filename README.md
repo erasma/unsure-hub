@@ -35,7 +35,7 @@ No cloud account, no official SureFlap Hub, no companion server, no TLS hacks, a
 * **Pet passages from long reports:** [pets recognised by their chip number](#passages), with the direction read with the [command key](#command-key), or told once on the status page.
 * **Auto-learning session keystream:** the hub recovers the flap's per-session XOR keystream on pair/re-pair and verifies it against NTP time before writing any register.
 * **Wi-Fi and 802.15.4 on one chip:** the ESP32-C5 has a single radio, shared through the ESP-IDF coexistence arbitration with Wi-Fi modem sleep. The hub connects over 5 GHz only.
-* **Takes over from a previous hub:** with the radio address of that hub, the flap keeps talking to "its" hub, without a new pairing.
+* **Takes over from a previous hub:** with the radio address of that hub, the flap keeps talking to "its" hub, without a new pairing. With any other address (the one the ESP32 builds from its own MAC by default), the flap pairs again with its button, or when its batteries are put back.
 * **Status LED:** on the on-board RGB LED, green while the flap is connected, blinking orange while the hub waits for it, blue in [listening mode](#listening), blinking red without Wi-Fi.
 * **Listening mode:** from the status page, the hub stays silent and [logs the exchanges of the flap with another hub](#listening).
 * **Flaps using records:** with a key [learnt in listening mode](#command-key), set the lock modes, a curfew applied by the hub and what each pet may do, from Home Assistant or the web pages, and follow the pets going in and out, with the battery of the flap. The hub [reads the chips of the flap](#flap-chips) when it connects.

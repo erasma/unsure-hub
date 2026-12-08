@@ -768,6 +768,11 @@ static esp_err_t command_post(httpd_req_t *r)
         form_get(body, "offset", offset_text, sizeof offset_text, &too_long);
         long offset = strtol(offset_text, NULL, 10);
         if ((ok = !too_long && !strcmp(value, "set") && offset >= -720 && offset <= 720)) bridge_set_time((int)offset);
+    } else if (form_get(body, "state", value, sizeof value, &too_long)) {
+        // a test, with no button: the type to ask the flap for, two hexadecimal digits
+        char *end;
+        long type = strtol(value, &end, 16);
+        if ((ok = !too_long && *end == 0 && value[0] && type > 0 && type <= 0xff)) bridge_request_state((int)type);
     } else if (form_get(body, "remove", value, sizeof value, &too_long)) {
         long slot = strtol(value, NULL, 10);
         if ((ok = !too_long && slot >= 1 && slot <= FLAP_MAX_PETS)) bridge_remove_chip((int)slot);

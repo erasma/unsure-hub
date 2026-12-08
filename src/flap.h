@@ -277,6 +277,12 @@ typedef struct {
         int64_t deadline_ms;
         char status[48];        // for the user, "" before the first one
     } time_set;
+    struct {                    // asking a flap using records for a state, to see what it answers
+        bool pending;           // the request `number` was sent: its answers are logged
+        uint8_t type;
+        uint16_t number, acked; // the request, the last record of the flap acknowledged
+        int64_t deadline_ms;
+    } probe;
     struct {                    // the time a flap using records writes in its reports
         int64_t flap_utc;       // 0 until one was read
         int64_t heard_utc;      // the time of the hub when it heard that report
@@ -313,6 +319,9 @@ void flap_read_chips(flap_t *f, int64_t now_ms);
 // and the right time brought them back. offset_min moves the time sent from that of the hub:
 // 0 for the right time.
 void flap_set_time(flap_t *f, int64_t now_ms, int offset_min);
+// Asks the flap for the state of that type and logs, for a minute, what it sends back as far as
+// the key reads it, acknowledging its record. Nothing is stored or changed.
+void flap_request_state(flap_t *f, uint8_t type, int64_t now_ms);
 // Reports such a command that cannot be sent at all.
 void flap_refuse_time(flap_t *f, const char *reason);
 // Reports such a reading that cannot be started at all.

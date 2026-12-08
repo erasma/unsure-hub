@@ -30,7 +30,7 @@ static const char *TAG = "bridge";
 typedef enum { MSG_FRAME, MSG_TX, MSG_TX_ACK, MSG_REPUBLISH, MSG_SET_LOCK, MSG_RENAME,
                MSG_PASSAGE_DIR, MSG_CALIB_RESET, MSG_ADD_PET, MSG_SET_LOCATION,
                MSG_HUB_FRAME, MSG_SET_ACCESS, MSG_SET_CURFEW, MSG_CURFEW_TIMES, MSG_CONNECTED,
-               MSG_READ_CHIPS, MSG_SET_TIME, MSG_REMOVE_CHIP, MSG_CURFEW_EXTRA, MSG_CURFEW_WINDOW } msg_type_t;
+               MSG_READ_CHIPS, MSG_SET_TIME, MSG_REMOVE_CHIP, MSG_CURFEW_EXTRA, MSG_CURFEW_WINDOW, MSG_REQUEST_STATE } msg_type_t;
 
 typedef struct {
     uint8_t type;
@@ -807,6 +807,12 @@ void bridge_set_time(int offset_min)
     post(MSG_SET_TIME, &data, sizeof data);
 }
 
+void bridge_request_state(int type)
+{
+    const uint8_t data = (uint8_t)type;
+    post(MSG_REQUEST_STATE, &data, 1);
+}
+
 void bridge_set_pet_access(int slot, int access)
 {
     const uint8_t data[2] = { (uint8_t)slot, (uint8_t)access };
@@ -1016,6 +1022,9 @@ static void bridge_task(void *arg)
                     if (m.len >= sizeof offset) memcpy(&offset, m.data, sizeof offset);
                     flap_set_time(&s_flap, now_ms(), offset);
                 }
+                break;
+            case MSG_REQUEST_STATE:
+                if (!hub_listening()) flap_request_state(&s_flap, m.data[0], now_ms());
                 break;
             case MSG_SET_CURFEW:
                 if (hub_listening()) {

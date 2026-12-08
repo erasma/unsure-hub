@@ -300,10 +300,22 @@ void rec_build_time(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t 
     build(key, REC_TIME, number, utc, data, sizeof data, out);
 }
 
+void rec_build_ack_of(const rec_key_t *key, uint16_t record, int64_t utc, uint8_t type, uint8_t out[REC_ACK_LEN])
+{
+    const uint8_t data[3] = { type, 0, 0 };
+    build(key, TYPE_ACK, record, utc, data, sizeof data, out);
+}
+
 void rec_build_ack(const rec_key_t *key, uint16_t record, int64_t utc, uint8_t out[REC_ACK_LEN])
 {
-    const uint8_t data[3] = { TYPE_SETTING, 0, 0 };
-    build(key, TYPE_ACK, record, utc, data, sizeof data, out);
+    rec_build_ack_of(key, record, utc, TYPE_SETTING, out);
+}
+
+void rec_build_state_request(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t type,
+                             uint8_t out[REC_REQUEST_LEN])
+{
+    const uint8_t data[3] = { type, 0x00, 0xff };
+    build(key, TYPE_REQUEST, number, utc, data, sizeof data, out);
 }
 
 // The plain bytes of the start of a report of the session, as far as the key goes.
@@ -314,6 +326,12 @@ static bool open_report(const rec_key_t *key, const uint8_t *b, size_t n, uint8_
     }
     for (size_t i = 4; i < REC_KEY_LEN && i < n; i++) p[i] = b[i] ^ key->k[i];
     return p[4] == (uint8_t)(n - 2);
+}
+
+size_t rec_plain(const rec_key_t *key, const uint8_t *b, size_t n, uint8_t p[REC_KEY_LEN])
+{
+    if (!open_report(key, b, n, p)) return 0;
+    return n < REC_KEY_LEN ? n : REC_KEY_LEN;
 }
 
 bool rec_read_answer(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number, uint16_t *record)

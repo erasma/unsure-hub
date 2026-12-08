@@ -116,6 +116,15 @@ void rec_build(const rec_key_t *key, const rec_setting_t *s, int64_t utc, uint8_
 // The command asking the flap for its memory. It answers with the record of a setting per
 // place, from place 0, and sends the next one once the previous one is acknowledged.
 void rec_build_list_request(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t out[REC_REQUEST_LEN]);
+// The command asking the flap for the state of that type (0b = what it says of itself, 0c = the
+// battery...): the data are the type, 00 and ff as for the memory.
+void rec_build_state_request(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t type,
+                             uint8_t out[REC_REQUEST_LEN]);
+// The command acknowledging the record of that number and type, as rec_build_ack does for a setting.
+void rec_build_ack_of(const rec_key_t *key, uint16_t record, int64_t utc, uint8_t type, uint8_t out[REC_ACK_LEN]);
+// The plain bytes of a report of the session as far as the key goes (bytes 4 up to REC_KEY_LEN);
+// returns how many of them are in p, 0 if the frame is not a report of the session.
+size_t rec_plain(const rec_key_t *key, const uint8_t *b, size_t n, uint8_t p[REC_KEY_LEN]);
 // The command acknowledging the record of a setting of that number.
 void rec_build_ack(const rec_key_t *key, uint16_t record, int64_t utc, uint8_t out[REC_ACK_LEN]);
 // The first answer to the request of that number: its acknowledgement, then the record of

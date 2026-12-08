@@ -1153,6 +1153,58 @@ void flap_refuse_time(flap_t *f, const char *reason)
     flog(f, "TIME: %s", f->time_set.status);
 }
 
+void flap_request_state(flap_t *f, uint8_t type, int64_t now_ms)
+{
+    rec_key_t *key = &f->st.records.key;
+    const char *why = NULL;
+    if (!flap_command_key_ready(f)) why = NO_KEY;
+    else if (!f->utc) why = "the clock is not synchronised";
+    else if (f->pending_target >= 0 || f->pending_pet || f->time_set.pending || f->list.step || f->probe.pending)
+        why = "another command is waiting";
+    if (why) {
+        flog(f, "STATE: not sent, %s", why);
+        return;
+    }
+    uint16_t number = (uint16_t)(key->number + 1);
+    uint8_t frame[REC_REQUEST_LEN];
+    rec_build_state_request(key, number, f->utc, type, frame);
+    if (!f->ops.send_record || !f->ops.send_record(f->ops.ctx, frame, sizeof frame, true)) {
+        flog(f, "STATE: not sent, another command is waiting");
+        return;
+    }
+    key->number = number;
+    f->dirty = true;
+    f->probe.pending = true;
+    f->probe.type = type;
+    f->probe.number = number;
+    f->probe.acked = 0;
+    f->probe.deadline_ms = now_ms + 60000;
+    flog(f, "STATE: request %02x number %u sent", type, number);
+}
+
+// Logs a report heard while a state was asked for, and acknowledges its record.
+static void probe_report(flap_t *f, const uint8_t *b, size_t n, int64_t now_ms)
+{
+    uint8_t p[REC_KEY_LEN] = { 0 };
+    size_t known = rec_plain(&f->st.records.key, b, n, p);
+    if (!known) return;
+    char text[160];
+    // a record of the flap: its length at byte 6, its type at byte 7 (00 = an acknowledgement)
+    size_t at = (size_t)snprintf(text, sizeof text, "STATE: %u bytes, record of %u, type %02x:", (unsigned)n,
+                                 (unsigned)p[6], p[7]);
+    for (size_t i = 4; i < n && at + 4 < sizeof text; i++) {
+        // the key stops at REC_KEY_LEN: the rest is as received
+        at += (size_t)snprintf(text + at, sizeof text - at, "%s%02x", i == REC_KEY_LEN ? " | " : i == 4 ? " " : "", i < known ? p[i] : b[i]);
+    }
+    flog(f, "%s", text);
+    uint16_t record = (uint16_t)(p[10] << 8 | p[9]);
+    if (p[7] == 0 || record == f->probe.acked || !f->utc) return;     // an acknowledgement needs none
+    uint8_t frame[REC_ACK_LEN];
+    rec_build_ack_of(&f->st.records.key, record, f->utc, p[7], frame);
+    if (f->ops.send_record && f->ops.send_record(f->ops.ctx, frame, sizeof frame, true)) f->probe.acked = record;
+    (void)now_ms;
+}
+
 void flap_set_time(flap_t *f, int64_t now_ms, int offset_min)
 {
     const char *why = NULL;
@@ -1637,6 +1689,10 @@ void flap_tick(flap_t *f, flap_time_t t, int64_t now_ms)
         char reason[64];
         snprintf(reason, sizeof reason, "timeout waiting for flap (%s)", flap_lock_name(f->pending_target));
         fail_cmd(f, reason, -1);
+    }
+    if (f->probe.pending && now_ms >= f->probe.deadline_ms) {
+        f->probe.pending = false;
+        flog(f, "STATE: no more answers logged");
     }
     if (f->time_set.pending && now_ms >= f->time_set.deadline_ms) {
         f->time_set.pending = false;
@@ -2174,6 +2230,7 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
 {
     if (n < 12 || n > 127 || b[0] != 0x01) return;
     flap_session_t *s = learn_key(f, b, n, t);
+    if (f->probe.pending) probe_report(f, b, n, now_ms);
     if (list_report(f, b, n, now_ms, t)) return;
     if (hear_time_ack(f, b, n)) return;
     if (hear_bare_ack(f, b, n)) return;

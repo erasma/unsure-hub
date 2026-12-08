@@ -50,6 +50,8 @@ void bridge_on_connect(void);
 void bridge_remove_chip(int slot);
 // Sets the time of a flap using records (flap_set_time).
 void bridge_set_time(int offset_min);
+// Asks the flap for the state of a type (flap_request_state), for a test.
+void bridge_request_state(int type);
 // Reads the chips of the memory of the flap now (flap_read_chips).
 void bridge_read_chips(void);
 

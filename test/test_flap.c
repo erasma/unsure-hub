@@ -1936,6 +1936,25 @@ static void test_set_time_with_an_offset(void)
     CHECK(!memcmp(plain, packed, 4));
 }
 
+static void test_state_request(void)
+{
+    flap_t f = make_records(true);
+    f.utc = UTC;
+    spy.backgrounds = 0;
+    flap_request_state(&f, 0x0b, 0);
+    CHECK(spy.backgrounds == 1 && f.probe.pending && f.probe.number == 101 && f.st.records.key.number == 101);
+    // the type asked for, 00 and ff are the three bytes of data after the 14 of the record
+    uint8_t plain[3];
+    for (int i = 0; i < 3; i++) plain[i] = spy.background[14 + i] ^ f.st.records.key.k[14 + i];
+    CHECK(plain[0] == 0x0b && plain[1] == 0 && plain[2] == 0xff);
+    // a second request waits for the first
+    flap_request_state(&f, 0x0c, 0);
+    CHECK(spy.backgrounds == 1);
+    // it ends after a minute
+    flap_tick(&f, utc_at(UTC + 70), 61000);
+    CHECK(!f.probe.pending);
+}
+
 static void test_set_time_failures(void)
 {
     flap_t f = make_records(true);
@@ -2267,6 +2286,7 @@ int main(void)
     test_battery();
     test_16b_battery_updates_lock();
     test_curfew_schedule_and_telemetry();
+    test_state_request();
     test_records_curfew_other_windows();
     test_command_status_failures();
     test_curfew_written_into_the_flap();

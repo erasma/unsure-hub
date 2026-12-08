@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_event.h"
@@ -252,6 +253,19 @@ static cJSON *status_json(const bridge_status_t *s)
     }
     add_opt_string(o, "chip_reading", f->list.status);
     add_opt_string(o, "time_set", f->time_set.status);
+    if (f->record_clock.flap_utc) {
+        // the time of the latest report of the flap, and how far it is from the hub when heard
+        char when[24];
+        time_t at = (time_t)f->record_clock.flap_utc;
+        struct tm tm;
+        gmtime_r(&at, &tm);
+        strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm);
+        cJSON *rc = cJSON_AddObjectToObject(o, "record_clock");
+        cJSON_AddStringToObject(rc, "utc", when);
+        cJSON_AddNumberToObject(rc, "offset_s", (double)(f->record_clock.flap_utc - f->record_clock.heard_utc));
+    } else {
+        cJSON_AddNullToObject(o, "record_clock");
+    }
     cJSON *clock = cJSON_AddObjectToObject(o, "flap_clock");
     add_opt_string(clock, "synced_at", f->clock.synced ? f->clock.synced_at : NULL);
     cJSON_AddBoolToObject(clock, "key_proven", flap_key_proven(f));
@@ -262,6 +276,17 @@ static cJSON *status_json(const bridge_status_t *s)
     cJSON_AddBoolToObject(curfew, "enabled", flap_curfew_enabled(f));
     add_hhmm(curfew, "lock_at", f->cfg.fallback_lock_min);
     add_hhmm(curfew, "unlock_at", f->cfg.fallback_unlock_min);
+    cJSON *more = cJSON_AddArrayToObject(curfew, "more");    // the other windows, null when unused
+    for (int i = 0; i < FLAP_CURFEW_EXTRA; i++) {
+        if (!f->cfg.extra[i].on) {
+            cJSON_AddItemToArray(more, cJSON_CreateNull());
+            continue;
+        }
+        cJSON *w = cJSON_CreateObject();
+        add_hhmm(w, "lock_at", f->cfg.extra[i].lock_min);
+        add_hhmm(w, "unlock_at", f->cfg.extra[i].unlock_min);
+        cJSON_AddItemToArray(more, w);
+    }
     if (f->st.curfew.valid) {    // the times the flap keeps itself
         cJSON *own = cJSON_AddObjectToObject(curfew, "flap");
         add_hhmm(own, "lock_at", f->st.curfew.lock_min);
@@ -702,10 +727,35 @@ static esp_err_t location_post(httpd_req_t *r)
 // chip of its pet from the flap; pet = a slot, with access = an access
 // name chosen in its list; or the curfew form: its times lock_at and unlock_at, with
 // curfew = "on" or "off" when that button was pressed.
+// The other curfew windows of the form, w1l, w1u, w2l, w2u, w3l and w3u (both empty = not used),
+// as the text of flap_set_curfew_extra. False if the form has none, or they are not times.
+static bool windows_of_form(const char *body, char *spec, size_t size, bool *too_long, bool *valid)
+{
+    char first[8];
+    spec[0] = '\0';
+    *valid = true;
+    if (!form_get(body, "w1l", first, sizeof first, too_long)) return false;
+    for (int i = 1; i <= FLAP_CURFEW_EXTRA; i++) {
+        char key[4] = { 'w', (char)('0' + i), 'l', 0 }, lo[8] = "", hi[8] = "";
+        form_get(body, key, lo, sizeof lo, too_long);
+        key[2] = 'u';
+        form_get(body, key, hi, sizeof hi, too_long);
+        if (i > 1) strlcat(spec, ",", size);
+        if (lo[0] || hi[0]) {
+            strlcat(spec, lo, size);
+            strlcat(spec, "-", size);
+            strlcat(spec, hi, size);
+        }
+    }
+    flap_cfg_t probe;
+    *valid = !*too_long && flap_parse_curfew_extra(spec, &probe);
+    return true;
+}
+
 static esp_err_t command_post(httpd_req_t *r)
 {
     if (!authorized(r) || !same_origin(r)) return ESP_OK;
-    char body[64], value[16] = "", unlock_at[8] = "";
+    char body[160], value[16] = "", unlock_at[8] = "";
     bool too_long = false, ok = false;
     if (!read_form(r, body, sizeof body)) return message(r, "400 Bad Request", "Invalid request", "Unexpected form.", 0);
     if (form_get(body, "lock", value, sizeof value, &too_long)) {
@@ -714,7 +764,10 @@ static esp_err_t command_post(httpd_req_t *r)
     } else if (form_get(body, "chips", value, sizeof value, &too_long)) {
         if ((ok = !strcmp(value, "read"))) bridge_read_chips();
     } else if (form_get(body, "time", value, sizeof value, &too_long)) {
-        if ((ok = !strcmp(value, "set"))) bridge_set_time();
+        char offset_text[8] = "";
+        form_get(body, "offset", offset_text, sizeof offset_text, &too_long);
+        long offset = strtol(offset_text, NULL, 10);
+        if ((ok = !too_long && !strcmp(value, "set") && offset >= -720 && offset <= 720)) bridge_set_time((int)offset);
     } else if (form_get(body, "remove", value, sizeof value, &too_long)) {
         long slot = strtol(value, NULL, 10);
         if ((ok = !too_long && slot >= 1 && slot <= FLAP_MAX_PETS)) bridge_remove_chip((int)slot);
@@ -723,13 +776,24 @@ static esp_err_t command_post(httpd_req_t *r)
         form_get(body, "unlock_at", unlock_at, sizeof unlock_at, &too_long);
         if (!flap_parse_hhmm(value, &lo) || !flap_parse_hhmm(unlock_at, &hi))
             return message(r, "400 Bad Request", "Invalid request", "Curfew times must be HH:MM.", 0);
+        // the other windows come with the times, from the same table
+        char spec[40];
+        bool windows_valid;
+        bool windows = windows_of_form(body, spec, sizeof spec, &too_long, &windows_valid);
+        if (!windows_valid)
+            return message(r, "400 Bad Request", "Invalid request", "Curfew windows must be HH:MM to HH:MM.", 0);
         bool pressed = form_get(body, "curfew", value, sizeof value, &too_long);
         bool on = pressed && !strcmp(value, "on");
         if ((ok = !pressed || on || !strcmp(value, "off"))) {
             // saving the times, or turning the curfew on, also writes them into the flap
+            if (windows) bridge_set_curfew_extra(spec);
             bridge_set_curfew_times(lo, hi, !pressed || on);
             if (pressed) bridge_set_curfew(on);
         }
+    } else if (form_get(body, "curfew", value, sizeof value, &too_long)) {
+        // the button alone, the table of times being hidden: the times kept are used
+        bool on = !strcmp(value, "on");
+        if ((ok = on || !strcmp(value, "off"))) bridge_set_curfew(on);
     } else {
         char choice[12] = "";
         if (form_get(body, "pet", value, sizeof value, &too_long) &&

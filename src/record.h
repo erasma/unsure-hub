@@ -36,8 +36,9 @@
 #define REC_INDOOR       0x03     // as REC_KEEP_IN
 // the value of the setting which removes a chip from the memory of the flap, as the official hub
 // writes it. Only the XOR of this byte and the last one (0) was read in three captures: it is
-// 0x19, taken as the value with a last byte of 0 like any setting of a chip, and not yet
-// tried from this hub
+// 0x19, taken as the value with a last byte of 0 like any setting of a chip. Sent from this hub
+// for the chip of a pet on 2026-12-08, the flap reported the setting with that value, and the
+// chip was learnt again when the button of the flap added it back
 #define REC_DELETED      0x19
 // a chip also takes REC_KEEP_OUT and REC_LOCKED: never seen from another hub, tried from
 // this one
@@ -69,6 +70,7 @@ typedef struct {
     uint8_t place;              // of the chip in the memory of the flap, 0 for the flap
     uint8_t end;                // REC_FLAP_END for the flap, 0 for a chip
     uint16_t number;            // of the command, or of the record of the report
+    int64_t time;               // written by the flap in the record of a report (UTC), 0 otherwise
 } rec_setting_t;
 
 // What was heard of a change made through another hub. All zero before the first frame.
@@ -142,3 +144,5 @@ void rec_build_time(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t 
 // The time as the flap writes it: little endian year-2000:6, month:4, day:5, hour:5,
 // minute:6, second:6, in UTC.
 void rec_pack_time(int64_t utc, uint8_t out[4]);
+// The reverse: seconds since 1970 of a time packed that way, 0 if the bytes are no date.
+int64_t rec_unpack_time(const uint8_t in[4]);

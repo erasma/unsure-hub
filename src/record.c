@@ -51,6 +51,22 @@ void rec_pack_time(int64_t utc, uint8_t out[4])
     for (int i = 0; i < 4; i++) out[i] = (uint8_t)(v >> (8 * i));
 }
 
+int64_t rec_unpack_time(const uint8_t in[4])
+{
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) v |= (uint32_t)in[i] << (8 * i);
+    int year = 2000 + (int)(v >> 26 & 63), month = (int)(v >> 22 & 15), day = (int)(v >> 17 & 31);
+    if (month < 1 || month > 12 || day < 1 || (v >> 12 & 31) > 23 || (v >> 6 & 63) > 59 || (v & 63) > 59) return 0;
+    // days since 1970 of a civil date (Howard Hinnant's algorithm)
+    int y = year - (month <= 2);
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (unsigned)((153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1);
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
+    return days * 86400 + (int64_t)(v >> 12 & 31) * 3600 + (int64_t)(v >> 6 & 63) * 60 + (int64_t)(v & 63);
+}
+
 static bool checks(const uint8_t *b, size_t n, const uint8_t k[REC_KEY_LEN])
 {
     uint8_t x = 0;
@@ -232,6 +248,7 @@ bool rec_read_report(const rec_key_t *key, const uint8_t *b, size_t n, rec_setti
     out->place = p[23];
     out->end = p[24];
     out->number = (uint16_t)(p[10] << 8 | p[9]);
+    out->time = rec_unpack_time(p + 11);
     return true;
 }
 

@@ -38,6 +38,10 @@ void bridge_set_pet_location(int slot, int location);
 // failure is reported like that of an MQTT command.
 void bridge_set_lock(int mode);
 void bridge_set_curfew(bool on);
+// The other windows of the curfew of the hub, see flap_set_curfew_extra.
+void bridge_set_curfew_extra(const char *spec);
+// One curfew window, 0 = the first one, see flap_set_curfew_window.
+void bridge_set_curfew_window(int n, const char *text);
 // Sets the access of a pet (FLAP_ACCESS_*).
 void bridge_set_pet_access(int slot, int access);
 // The flap has connected, or come back after a silence (flap_connected).
@@ -45,7 +49,7 @@ void bridge_on_connect(void);
 // Removes the chip of a pet from the memory of the flap (flap_request_removal).
 void bridge_remove_chip(int slot);
 // Sets the time of a flap using records (flap_set_time).
-void bridge_set_time(void);
+void bridge_set_time(int offset_min);
 // Reads the chips of the memory of the flap now (flap_read_chips).
 void bridge_read_chips(void);
 

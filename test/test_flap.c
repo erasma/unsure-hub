@@ -1410,6 +1410,45 @@ static void test_records_have_no_curfew_but_that_of_the_hub(void)
     CHECK(flap_in_curfew(&f, clock_at(20, 0)) && !flap_in_curfew(&f, clock_at(12, 0)));
 }
 
+static void test_records_curfew_other_windows(void)
+{
+    flap_t f = make_records(true);
+    f.st.hub_curfew = 1;
+    CHECK(flap_set_curfew_extra(&f, "12:00-13:30,,23:00-01:00"));
+    CHECK(f.cfg.extra[0].on && !f.cfg.extra[1].on && f.cfg.extra[2].on && f.cfg_dirty);
+    CHECK(flap_in_curfew(&f, clock_at(12, 30)) && !flap_in_curfew(&f, clock_at(13, 30)));
+    CHECK(flap_in_curfew(&f, clock_at(23, 30)) && flap_in_curfew(&f, clock_at(0, 30)));
+    CHECK(!flap_in_curfew(&f, clock_at(8, 0)));
+    char text[48];
+    flap_format_curfew_extra(&f.cfg, text, sizeof text);
+    CHECK(!strcmp(text, "12:00-13:30,,23:00-01:00"));
+    // a text which is not windows changes nothing
+    CHECK(!flap_set_curfew_extra(&f, "12:00-13:30,x") && !flap_set_curfew_extra(&f, "1,2,3,4"));
+    CHECK(!flap_set_curfew_extra(&f, "12:00-13:30,,,"));
+    flap_format_curfew_extra(&f.cfg, text, sizeof text);
+    CHECK(!strcmp(text, "12:00-13:30,,23:00-01:00"));
+    CHECK(flap_set_curfew_extra(&f, ",,") && !flap_in_curfew(&f, clock_at(12, 30)));
+    // one window at a time, the first being the main times
+    CHECK(flap_set_curfew_window(&f, 0, "20:15-06:45") && f.cfg.fallback_lock_min == 20 * 60 + 15 &&
+          f.cfg.fallback_unlock_min == 6 * 60 + 45);
+    CHECK(flap_set_curfew_window(&f, 2, "12:00-13:00") && f.cfg.extra[1].on);
+    CHECK(!flap_set_curfew_window(&f, 0, "") && !flap_set_curfew_window(&f, 1, "12:00") &&
+          !flap_set_curfew_window(&f, 4, "12:00-13:00") && !flap_set_curfew_window(&f, 1, "25:00-13:00"));
+    flap_format_curfew_window(&f.cfg, 0, text, sizeof text);
+    CHECK(!strcmp(text, "20:15-06:45"));
+    flap_format_curfew_window(&f.cfg, 2, text, sizeof text);
+    CHECK(!strcmp(text, "12:00-13:00"));
+    CHECK(flap_set_curfew_window(&f, 2, "") && !f.cfg.extra[1].on);
+    flap_format_curfew_window(&f.cfg, 2, text, sizeof text);
+    CHECK(!text[0]);
+    // the flap keeps nothing of them when it has no record key
+    f.st.records.key.valid = 0;
+    f.cfg.extra[0].on = true;
+    f.cfg.extra[0].lock_min = 12 * 60;
+    f.cfg.extra[0].unlock_min = 13 * 60;
+    CHECK(!flap_in_curfew(&f, clock_at(12, 30)));
+}
+
 static void test_records_curfew_ends(void)
 {
     // a lock mode chosen by hand ends it
@@ -1580,8 +1619,10 @@ static void test_chips_read_after_the_flap_connects(void)
     feed_answer(&f, 101, 0x0183, 30000);
     CHECK(spy.backgrounds == 2);
     check_background(&f, 0x00, 0x0183, 0x11, 0, 0);
+    CHECK(f.record_clock.flap_utc == 0);
     feed_place(&f, 0x0184, MILO_TARGET, REC_OUTDOOR, 1, 40000);
     check_background(&f, 0x00, 0x0184, 0x11, 0, 0);
+    CHECK(f.record_clock.flap_utc == 0);     // the place carried no time
     CHECK(flap_pet_access(&f, 2) == 0 && !f.cfg_dirty);
 
     // chips of no configured pet become new pets
@@ -1757,7 +1798,7 @@ static void feed_bare_ack(flap_t *f, unsigned number, int64_t ms)
 static void test_set_time_is_sent_and_acknowledged(void)
 {
     flap_t f = make_records(true);
-    flap_set_time(&f, 0);
+    flap_set_time(&f, 0, 0);
     CHECK(spy.records == 1 && f.time_set.pending && f.st.records.key.number == 101);
     CHECK(!strcmp(f.time_set.status, "sent, waiting for the flap"));
     uint8_t plain[REC_TIME_LEN];
@@ -1837,22 +1878,80 @@ static void test_removal_heard_from_another_hub(void)
     CHECK(flap_pet_access(&f, 2) == -1);
 }
 
+// The time a flap writes in its reports is kept, with the time the hub heard it.
+static void test_report_time_of_the_flap(void)
+{
+    flap_t f = make_records(true);
+    const uint8_t target[REC_TARGET_LEN] = { 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x00, 0x03 };
+    uint8_t b[64];
+    size_t n = setting_report(b, &f.st.records.key, target, REC_OUTDOOR, 6);
+    // the flap writes its time at bytes 11 to 14 of the plain record
+    uint8_t packed[4];
+    rec_pack_time(UTC - 5, packed);
+    for (int i = 0; i < 4; i++) b[11 + i] ^= packed[i] ^ 0;      // the plain bytes were zero
+    CHECK(f.record_clock.flap_utc == 0);
+    flap_handle_frame(&f, b, n, utc_at(UTC), 0);
+    CHECK(f.record_clock.flap_utc == UTC - 5 && f.record_clock.heard_utc == UTC);
+    // a report the key does not read changes nothing
+    f.record_clock.flap_utc = 0;
+    b[2] ^= 1;
+    flap_handle_frame(&f, b, n, utc_at(UTC + 10), 10000);
+    CHECK(f.record_clock.flap_utc == 0);
+}
+
+// The places of the memory of the flap carry its time as well.
+static void test_time_of_the_flap_in_the_reading(void)
+{
+    flap_t f = make_records(true);
+    flap_connected(&f, 1000);
+    flap_tick(&f, utc_at(UTC), 1000 + FLAP_LIST_WAIT_MS);
+    feed_answer(&f, 101, 0x0183, 30000);
+    uint8_t p[REC_LIST_LEN] = { 0 };
+    p[6] = 18;
+    p[7] = 0x11;
+    p[9] = 0x84;
+    p[10] = 0x01;
+    uint8_t packed[4];
+    rec_pack_time(UTC - 7, packed);
+    memcpy(p + 11, packed, 4);
+    memcpy(p + 15, MILO_TARGET, REC_TARGET_LEN);
+    p[22] = REC_OUTDOOR;
+    p[23] = 1;
+    feed_report(&f, p, sizeof p, 40000);
+    CHECK(f.record_clock.flap_utc == UTC - 7 && f.record_clock.heard_utc == UTC + 40);    // heard 40 s on
+}
+
+// A time sent with an offset is that of the hub moved by it.
+static void test_set_time_with_an_offset(void)
+{
+    flap_t f = make_records(true);
+    f.utc = UTC;
+    spy.records = 0;
+    flap_set_time(&f, 0, -35);
+    CHECK(spy.records == 1);
+    // the time of the record is at bytes 10 to 13 of the plain command
+    uint8_t packed[4], plain[4];
+    rec_pack_time(UTC - 35 * 60, packed);
+    for (int i = 0; i < 4; i++) plain[i] = spy.record[10 + i] ^ f.st.records.key.k[10 + i];
+    CHECK(!memcmp(plain, packed, 4));
+}
+
 static void test_set_time_failures(void)
 {
     flap_t f = make_records(true);
     spy.record_busy = true;
-    flap_set_time(&f, 0);
+    flap_set_time(&f, 0, 0);
     CHECK(strstr(f.time_set.status, "waiting") && !f.time_set.pending && f.st.records.key.number == 100);
     spy.record_busy = false;
-    flap_set_time(&f, 0);
+    flap_set_time(&f, 0, 0);
     flap_tick(&f, utc_at(UTC + 40), FLAP_CMD_TIMEOUT_MS);
     CHECK(!f.time_set.pending && strstr(f.time_set.status, "no answer"));
     flap_tick(&f, (flap_time_t){ 0 }, 0);
-    flap_set_time(&f, 0);
+    flap_set_time(&f, 0, 0);
     CHECK(strstr(f.time_set.status, "clock") && spy.records == 1);
     flap_tick(&f, utc_at(UTC), 0);
     f.st.records.key.hdr[1] ^= 1;        // the flap has another session now
-    flap_set_time(&f, 0);
+    flap_set_time(&f, 0, 0);
     CHECK(strstr(f.time_set.status, "session") && spy.records == 1);
     flap_refuse_time(&f, "the hub is in listening mode");
     CHECK(!strcmp(f.time_set.status, "failed: the hub is in listening mode"));
@@ -2168,6 +2267,7 @@ int main(void)
     test_battery();
     test_16b_battery_updates_lock();
     test_curfew_schedule_and_telemetry();
+    test_records_curfew_other_windows();
     test_command_status_failures();
     test_curfew_written_into_the_flap();
     test_curfew_write_failures();
@@ -2222,6 +2322,9 @@ int main(void)
     test_records_unchanged_setting_is_confirmed();
     test_set_time_is_sent_and_acknowledged();
     test_set_time_failures();
+    test_report_time_of_the_flap();
+    test_set_time_with_an_offset();
+    test_time_of_the_flap_in_the_reading();
     test_chip_removed_from_the_flap();
     test_removal_heard_from_another_hub();
     test_pet_added_at_the_flap_makes_the_hub_read_its_memory();

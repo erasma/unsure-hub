@@ -75,11 +75,18 @@ typedef enum {
     FLAP_PUB_PASSAGE,   // a new record of a long report: the newest of passages[]
 } flap_pub_t;
 
+// Curfew windows of the hub besides the first one.
+#define FLAP_CURFEW_EXTRA 3
+
 typedef struct {
     char pets[FLAP_MAX_PETS][FLAP_NAME_LEN];    // index = pet slot - 1, "" = not configured
     bool toggle_on_in;
     uint16_t fallback_lock_min;                 // curfew times, minutes after midnight
     uint16_t fallback_unlock_min;               // (flap_set_curfew_times)
+    struct {                                    // more windows, like the four of the official hub:
+        uint16_t lock_min, unlock_min;          // the hub applies them with the first one, to a
+        bool on;                                // flap using records (flap_set_curfew_extra)
+    } extra[FLAP_CURFEW_EXTRA];
     uint8_t numbers[FLAP_MAX_PETS][FLAP_CHIP_LEN];    // chip number of each slot, see flap_parse_chips
     uint8_t numbered;                           // bit slot-1 set = the slot has a chip number
     uint16_t home_country;                      // see flap_country_number, 0 = unknown
@@ -270,6 +277,10 @@ typedef struct {
         int64_t deadline_ms;
         char status[48];        // for the user, "" before the first one
     } time_set;
+    struct {                    // the time a flap using records writes in its reports
+        int64_t flap_utc;       // 0 until one was read
+        int64_t heard_utc;      // the time of the hub when it heard that report
+    } record_clock;
 } flap_t;
 
 // Whether a stored state of this many bytes can be loaded, that of an earlier firmware
@@ -297,9 +308,11 @@ void flap_connected(flap_t *f, int64_t now_ms);
 // configured pet, unless ignored, is added as a new pet (cfg), in a free slot.
 void flap_read_chips(flap_t *f, int64_t now_ms);
 // Sends the command the official hub sends to set the time of a flap using records, which
-// the flap acknowledges. Its result is time_set.status. It is not known whether the flap
-// takes the time from it.
-void flap_set_time(flap_t *f, int64_t now_ms);
+// the flap acknowledges. Its result is time_set.status. The flap takes the time from it, in
+// either direction: sent 35 minutes behind, its reports then carried a time 35 minutes behind,
+// and the right time brought them back. offset_min moves the time sent from that of the hub:
+// 0 for the right time.
+void flap_set_time(flap_t *f, int64_t now_ms, int offset_min);
 // Reports such a command that cannot be sent at all.
 void flap_refuse_time(flap_t *f, const char *reason);
 // Reports such a reading that cannot be started at all.
@@ -387,6 +400,18 @@ void flap_curfew_window(const flap_t *f, uint16_t *lock_min, uint16_t *unlock_mi
 // Sets the curfew times of cfg, in minutes of the day: those of the hub curfew, and of the
 // curfew sensor for a flap which has not told its own.
 void flap_set_curfew_times(flap_t *f, uint16_t lock_min, uint16_t unlock_min);
+// The other windows of the curfew of the hub, "HH:MM-HH:MM,HH:MM-HH:MM,HH:MM-HH:MM": an empty
+// entry is a window not used. The hub keeps the flap in whenever the time is in the first window
+// or in one of these. False, and nothing changed, if the text is not that.
+bool flap_set_curfew_extra(flap_t *f, const char *spec);
+// The same text for the windows of cfg, and the reverse for a text which is kept.
+void flap_format_curfew_extra(const flap_cfg_t *cfg, char *out, size_t size);
+bool flap_parse_curfew_extra(const char *spec, flap_cfg_t *cfg);
+// One window by number, 0 = the first one (the times of flap_set_curfew_times), 1 to 3 = the
+// others, as "HH:MM-HH:MM" or "" when not used (never for the first). False, and nothing
+// changed, if the text is not that.
+void flap_format_curfew_window(const flap_cfg_t *cfg, int n, char *out, size_t size);
+bool flap_set_curfew_window(flap_t *f, int n, const char *text);
 // Writes those times into a flap keeping its own curfew, one register per check-in; nothing
 // for a flap using records. A curfew requested meanwhile is turned on afterwards, another
 // lock mode stops the writing. A failure is reported like that of a command.

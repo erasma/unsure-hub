@@ -391,6 +391,16 @@ static void test_first_record_told_from_a_setting_command(void)
     CHECK(rec_first_record(&l, r, 38) == -1);
 }
 
+static void test_unpack_time_is_the_reverse_of_pack(void)
+{
+    uint8_t t[4];
+    const int64_t samples[] = { UTC, 1796754514LL, 1767225600LL, 1709164800LL, 1735689599LL, 1930000000LL };
+    for (size_t i = 0; i < sizeof samples / sizeof samples[0]; i++) {
+        rec_pack_time(samples[i], t);
+        CHECK(rec_unpack_time(t) == samples[i]);
+    }
+}
+
 static void test_garbage_is_safe(void)
 {
     rec_learn_t l = { 0 };
@@ -419,6 +429,7 @@ int main(void)
     test_list_request_answer_and_ack();
     test_direction_and_battery();
     test_other_types_and_time_command();
+    test_unpack_time_is_the_reverse_of_pack();
     test_first_record_told_from_a_setting_command();
     test_garbage_is_safe();
     printf("All record tests passed\n");

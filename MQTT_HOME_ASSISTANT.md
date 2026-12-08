@@ -20,6 +20,7 @@ Everything below is relative to the topic prefix, `sureflap` by default (**Topic
 | `<prefix>/status` | published, retained | `online` / `offline` (also the MQTT last will) |
 | `<prefix>/lock_mode/state`, `…/attrs` | published, retained | lock mode of the flap |
 | `<prefix>/curfew/state`, `…/attrs` | published, retained | curfew |
+| `<prefix>/curfew/window/<n>` | published, retained | curfew window `<n>` = 1–4 of the hub, `HH:MM-HH:MM`, empty when not used |
 | `<prefix>/battery/state`, `…/attrs` | published, retained | battery of the flap |
 | `<prefix>/last_event/state`, `…/attrs` | published, retained | last passage |
 | `<prefix>/pet/<slot>/state`, `…/attrs` | published, retained | location of a pet, `<slot>` = 1–8 |
@@ -31,6 +32,9 @@ Everything below is relative to the topic prefix, `sureflap` by default (**Topic
 | `<prefix>/command_failed` | published, not retained | a lock or access command, or a writing of the curfew times, that failed |
 | `<prefix>/debug` | published, not retained | messages of the protocol decoding, as text |
 | `<prefix>/lock_mode/set` | command | set the lock mode |
+| `<prefix>/time/set` | command | `PRESS` sets the time of the flap (UTC, no offset), for a flap using records |
+| `<prefix>/chips/read` | command | `PRESS` reads the chips of the flap, for a flap using records |
+| `<prefix>/curfew/window/<n>/set` | command | set curfew window `<n>` = 1–4, same text (the others may be empty) |
 | `<prefix>/pet/<slot>/location/set` | command | set the location of a pet |
 | `<prefix>/pet/<slot>/name/set` | command | rename a pet |
 | `<prefix>/pet/<slot>/access/set` | command | set what a pet may do |
@@ -80,6 +84,8 @@ Each `state` topic holds a plain value, and the matching `attrs` topic a JSON ob
 | `select.catflap_lock_mode` | sets the lock mode |
 | `sensor.catflap_lock_mode` | lock mode reported by the flap |
 | `sensor.catflap_curfew` | curfew state |
+| `text.catflap_curfew_window_1` … `_4` | the four curfew windows of the hub, `HH:MM-HH:MM` (the last three may be empty); several windows are for a flap using records |
+| `button.catflap_set_time`, `button.catflap_read_chips` | set the time of the flap, read its chips ([flap using records](README.md#flap-chips)) |
 | `sensor.catflap_battery` | battery voltage |
 | `sensor.catflap_last_event` | last passage |
 

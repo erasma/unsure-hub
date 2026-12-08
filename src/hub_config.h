@@ -28,6 +28,7 @@ typedef struct {
     bool toggle_on_in;
     char cf_lock[6];            // curfew times, "HH:MM"
     char cf_unlock[6];
+    char cf_more[40];           // other windows of the curfew of the hub, "HH:MM-HH:MM,,HH:MM-HH:MM"
     // Clock
     char tz[48];                // POSIX TZ string
     char ntp[65];

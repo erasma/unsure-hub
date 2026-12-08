@@ -30,7 +30,7 @@ static const char *TAG = "bridge";
 typedef enum { MSG_FRAME, MSG_TX, MSG_TX_ACK, MSG_REPUBLISH, MSG_SET_LOCK, MSG_RENAME,
                MSG_PASSAGE_DIR, MSG_CALIB_RESET, MSG_ADD_PET, MSG_SET_LOCATION,
                MSG_HUB_FRAME, MSG_SET_ACCESS, MSG_SET_CURFEW, MSG_CURFEW_TIMES, MSG_CONNECTED,
-               MSG_READ_CHIPS, MSG_SET_TIME, MSG_REMOVE_CHIP } msg_type_t;
+               MSG_READ_CHIPS, MSG_SET_TIME, MSG_REMOVE_CHIP, MSG_CURFEW_EXTRA, MSG_CURFEW_WINDOW } msg_type_t;
 
 typedef struct {
     uint8_t type;
@@ -297,6 +297,12 @@ static void push_curfew(void)
     cJSON_AddStringToObject(a, "detail", locked ? "Keep in: pets can re-enter but not exit"
                                          : none ? "No curfew" : "Pets can come and go");
     publish_json("curfew/attrs", a, true);
+    for (int n = 0; n <= FLAP_CURFEW_EXTRA; n++) {
+        char window[16], subtopic[24];
+        flap_format_curfew_window(&s_flap.cfg, n, window, sizeof window);
+        snprintf(subtopic, sizeof subtopic, "curfew/window/%d", n + 1);
+        publish_sub(subtopic, window, true);
+    }
 }
 
 static void push_all(void)
@@ -499,6 +505,47 @@ static void publish_discovery(void)
     cJSON_AddStringToObject(batt, "unit_of_measurement", "V");
     publish_sensor("sureflap_battery", "battery", batt);
 
+    // the four windows of the curfew of the hub, "HH:MM-HH:MM" or nothing for those but the first
+    for (int n = 1; n <= FLAP_CURFEW_EXTRA + 1; n++) {
+        char name[24], uid[40], eid[40], object_id[32], subtopic[32];
+        snprintf(name, sizeof name, "Curfew window %d", n);
+        snprintf(uid, sizeof uid, "sureflap_catflap_curfew_window_%d", n);
+        snprintf(eid, sizeof eid, "text.catflap_curfew_window_%d", n);
+        snprintf(object_id, sizeof object_id, "sureflap_curfew_window_%d", n);
+        cJSON *window = entity(name, uid, eid, "mdi:clock-edit");
+        cJSON_AddStringToObject(window, "entity_category", "config");
+        cJSON_AddNumberToObject(window, "min", n == 1 ? 11 : 0);
+        cJSON_AddNumberToObject(window, "max", 11);
+        cJSON_AddStringToObject(window, "pattern", n == 1 ? "^\\d\\d:\\d\\d-\\d\\d:\\d\\d$" : "^(\\d\\d:\\d\\d-\\d\\d:\\d\\d)?$");
+        snprintf(subtopic, sizeof subtopic, "curfew/window/%d", n);
+        add_topic(window, "state_topic", subtopic);
+        snprintf(subtopic, sizeof subtopic, "curfew/window/%d/set", n);
+        add_topic(window, "command_topic", subtopic);
+        publish_entity("text", object_id, window);
+    }
+    // the single entity of an earlier version
+    char old[TOPIC_LEN];
+    snprintf(old, sizeof old, "%s/text/sureflap_curfew_windows/config", g_cfg.disc_prefix);
+    publish_raw(old, "", 1, true);
+    publish_sub("curfew/windows", "", true);
+
+    // buttons: the payload of a press is "PRESS"
+    static const struct { const char *name, *id, *topic, *icon; } BUTTONS[] = {
+        { "Set the time", "set_time", "time/set", "mdi:clock-check" },
+        { "Read the chips", "read_chips", "chips/read", "mdi:chip" },
+    };
+    for (size_t i = 0; i < sizeof BUTTONS / sizeof BUTTONS[0]; i++) {
+        char uid[40], eid[40], object_id[32];
+        snprintf(uid, sizeof uid, "sureflap_catflap_%s", BUTTONS[i].id);
+        snprintf(eid, sizeof eid, "button.catflap_%s", BUTTONS[i].id);
+        snprintf(object_id, sizeof object_id, "sureflap_%s", BUTTONS[i].id);
+        cJSON *button = entity(BUTTONS[i].name, uid, eid, BUTTONS[i].icon);
+        cJSON_AddStringToObject(button, "entity_category", "config");
+        cJSON_AddStringToObject(button, "payload_press", "PRESS");
+        add_topic(button, "command_topic", BUTTONS[i].topic);
+        publish_entity("button", object_id, button);
+    }
+
     cJSON *sel = entity("Lock mode", "sureflap_catflap_lock_select", "select.catflap_lock_mode", "mdi:door-closed-lock");
     add_topic(sel, "state_topic", "lock_mode/state");
     add_topic(sel, "command_topic", "lock_mode/set");
@@ -604,6 +651,7 @@ static void save_settings(void)
     flap_format_ignored(&s_flap.cfg, g_cfg.ignored, sizeof g_cfg.ignored);
     fmt_hhmm(g_cfg.cf_lock, s_flap.cfg.fallback_lock_min);
     fmt_hhmm(g_cfg.cf_unlock, s_flap.cfg.fallback_unlock_min);
+    flap_format_curfew_extra(&s_flap.cfg, g_cfg.cf_more, sizeof g_cfg.cf_more);
     cfg_save();
 }
 
@@ -708,6 +756,23 @@ void bridge_set_curfew_times(uint16_t lock_min, uint16_t unlock_min, bool write)
     post(MSG_CURFEW_TIMES, times, sizeof times);
 }
 
+void bridge_set_curfew_extra(const char *spec)
+{
+    char data[sizeof(((msg_t *)0)->data)];
+    size_t n = strnlen(spec, sizeof data - 1);
+    memcpy(data, spec, n);
+    post(MSG_CURFEW_EXTRA, data, n);
+}
+
+void bridge_set_curfew_window(int n, const char *text)
+{
+    uint8_t data[sizeof(((msg_t *)0)->data)];
+    data[0] = (uint8_t)n;
+    size_t len = strnlen(text, sizeof data - 2);
+    memcpy(data + 1, text, len);
+    post(MSG_CURFEW_WINDOW, data, 1 + len);
+}
+
 void bridge_set_lock(int mode)
 {
     const uint8_t m = (uint8_t)mode;
@@ -736,9 +801,10 @@ void bridge_remove_chip(int slot)
     post(MSG_REMOVE_CHIP, &data, 1);
 }
 
-void bridge_set_time(void)
+void bridge_set_time(int offset_min)
 {
-    post(MSG_SET_TIME, NULL, 0);
+    const int16_t data = (int16_t)offset_min;
+    post(MSG_SET_TIME, &data, sizeof data);
 }
 
 void bridge_set_pet_access(int slot, int access)
@@ -778,6 +844,25 @@ static void on_mqtt_data(const esp_mqtt_event_handle_t e)
         if (mode >= 0) bridge_set_lock(mode);
         return;
     }
+    if (topic_is(e->topic, e->topic_len, g_cfg.mqtt_prefix, "time/set")) {
+        ESP_LOGI(TAG, "MQTT time/set -> %s", payload);
+        if (!strcmp(payload, "PRESS")) bridge_set_time(0);
+        return;
+    }
+    if (topic_is(e->topic, e->topic_len, g_cfg.mqtt_prefix, "chips/read")) {
+        ESP_LOGI(TAG, "MQTT chips/read -> %s", payload);
+        if (!strcmp(payload, "PRESS")) bridge_read_chips();
+        return;
+    }
+    // <prefix>/curfew/window/<n>/set
+    char window_head[TOPIC_LEN];
+    int w = snprintf(window_head, sizeof window_head, "%s/curfew/window/", g_cfg.mqtt_prefix);
+    if (e->topic_len == w + 5 && !memcmp(e->topic, window_head, w) && !memcmp(e->topic + w + 1, "/set", 4)) {
+        int n = e->topic[w] - '1';
+        ESP_LOGI(TAG, "MQTT curfew/window/%d/set -> %s", n + 1, payload);
+        if (n >= 0 && n <= FLAP_CURFEW_EXTRA) bridge_set_curfew_window(n, payload);
+        return;
+    }
     // <prefix>/pet/<slot>/name/set, .../location/set and .../access/set
     char head[TOPIC_LEN];
     int h = snprintf(head, sizeof head, "%s/pet/", g_cfg.mqtt_prefix);
@@ -810,6 +895,12 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(topic, sizeof topic, "%s/status", g_cfg.mqtt_prefix);
         esp_mqtt_client_publish(e->client, topic, "online", 0, 1, true);
         snprintf(topic, sizeof topic, "%s/lock_mode/set", g_cfg.mqtt_prefix);
+        esp_mqtt_client_subscribe(e->client, topic, 1);
+        snprintf(topic, sizeof topic, "%s/time/set", g_cfg.mqtt_prefix);
+        esp_mqtt_client_subscribe(e->client, topic, 1);
+        snprintf(topic, sizeof topic, "%s/chips/read", g_cfg.mqtt_prefix);
+        esp_mqtt_client_subscribe(e->client, topic, 1);
+        snprintf(topic, sizeof topic, "%s/curfew/window/+/set", g_cfg.mqtt_prefix);
         esp_mqtt_client_subscribe(e->client, topic, 1);
         snprintf(topic, sizeof topic, "%s/pet/+/name/set", g_cfg.mqtt_prefix);
         esp_mqtt_client_subscribe(e->client, topic, 1);
@@ -920,7 +1011,11 @@ static void bridge_task(void *arg)
                 break;
             case MSG_SET_TIME:
                 if (hub_listening()) flap_refuse_time(&s_flap, "the hub is in listening mode");
-                else flap_set_time(&s_flap, now_ms());
+                else {
+                    int16_t offset = 0;
+                    if (m.len >= sizeof offset) memcpy(&offset, m.data, sizeof offset);
+                    flap_set_time(&s_flap, now_ms(), offset);
+                }
                 break;
             case MSG_SET_CURFEW:
                 if (hub_listening()) {
@@ -935,6 +1030,21 @@ static void bridge_task(void *arg)
                 memcpy(times, m.data, sizeof times);
                 flap_set_curfew_times(&s_flap, times[0], times[1]);
                 if (times[2]) flap_write_curfew(&s_flap, now_ms());
+                break;
+            }
+            case MSG_CURFEW_EXTRA: {
+                char spec[sizeof m.data + 1];
+                memcpy(spec, m.data, m.len);
+                spec[m.len] = '\0';
+                flap_set_curfew_extra(&s_flap, spec);
+                break;
+            }
+            case MSG_CURFEW_WINDOW: {
+                char text[sizeof m.data + 1];
+                memcpy(text, m.data + 1, m.len - 1);
+                text[m.len - 1] = '\0';
+                if (flap_set_curfew_window(&s_flap, m.data[0], text) && m.data[0] == 0 && !hub_listening())
+                    flap_write_curfew(&s_flap, now_ms());
                 break;
             }
             case MSG_SET_LOCK:
@@ -1009,6 +1119,7 @@ void bridge_start(void)
     uint16_t minutes;
     cfg.fallback_lock_min = flap_parse_hhmm(g_cfg.cf_lock, &minutes) ? minutes : 18 * 60 + 30;
     cfg.fallback_unlock_min = flap_parse_hhmm(g_cfg.cf_unlock, &minutes) ? minutes : 6 * 60;
+    if (!flap_parse_curfew_extra(g_cfg.cf_more, &cfg)) ESP_LOGW(TAG, "invalid curfew windows '%s'", g_cfg.cf_more);
 
     static const flap_ops_t ops = {
         .publish = op_publish,

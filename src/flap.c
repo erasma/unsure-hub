@@ -416,6 +416,130 @@ void flap_set_curfew_times(flap_t *f, uint16_t lock_min, uint16_t unlock_min)
     publish(f, FLAP_PUB_ALL, 0);
 }
 
+static bool in_window(uint16_t lo, uint16_t hi, uint16_t now)
+{
+    return lo > hi ? (now >= lo || now < hi) : (now >= lo && now < hi);
+}
+
+// Whether one of the other windows of the hub holds the time.
+static bool in_extra_windows(const flap_t *f, uint16_t now)
+{
+    for (int i = 0; i < FLAP_CURFEW_EXTRA; i++) {
+        if (f->cfg.extra[i].on && in_window(f->cfg.extra[i].lock_min, f->cfg.extra[i].unlock_min, now)) return true;
+    }
+    return false;
+}
+
+void flap_format_curfew_extra(const flap_cfg_t *cfg, char *out, size_t size)
+{
+    size_t n = 0;
+    out[0] = '\0';
+    for (int i = 0; i < FLAP_CURFEW_EXTRA && n + 1 < size; i++) {
+        int k = 0;
+        if (cfg->extra[i].on) {
+            k = snprintf(out + n, size - n, "%02u:%02u-%02u:%02u", cfg->extra[i].lock_min / 60u,
+                         cfg->extra[i].lock_min % 60u, cfg->extra[i].unlock_min / 60u, cfg->extra[i].unlock_min % 60u);
+        }
+        if (k < 0 || (size_t)k >= size - n) return;
+        n += (size_t)k;
+        if (i + 1 < FLAP_CURFEW_EXTRA && n + 1 < size) {
+            out[n++] = ',';
+            out[n] = '\0';
+        }
+    }
+}
+
+bool flap_parse_curfew_extra(const char *spec, flap_cfg_t *cfg)
+{
+    typeof(cfg->extra) got;
+    memset(got, 0, sizeof got);
+    const char *p = spec;
+    for (int i = 0; i < FLAP_CURFEW_EXTRA; i++) {
+        const char *end = strchr(p, ',');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len) {
+            // HH:MM-HH:MM
+            char a[6], b[6];
+            if (len != 11 || p[5] != '-') return false;
+            memcpy(a, p, 5);
+            a[5] = '\0';
+            memcpy(b, p + 6, 5);
+            b[5] = '\0';
+            uint16_t lo, hi;
+            if (!flap_parse_hhmm(a, &lo) || !flap_parse_hhmm(b, &hi)) return false;
+            got[i].lock_min = lo;
+            got[i].unlock_min = hi;
+            got[i].on = true;
+        }
+        if (!end) {
+            p += len;
+            if (i + 1 < FLAP_CURFEW_EXTRA) return false;    // fewer entries than windows
+        } else {
+            if (i + 1 == FLAP_CURFEW_EXTRA) return false;   // more entries than windows
+            p = end + 1;
+        }
+    }
+    memcpy(cfg->extra, got, sizeof got);
+    return true;
+}
+
+void flap_format_curfew_window(const flap_cfg_t *cfg, int n, char *out, size_t size)
+{
+    uint16_t lo = cfg->fallback_lock_min, hi = cfg->fallback_unlock_min;
+    out[0] = '\0';
+    if (n < 0 || n > FLAP_CURFEW_EXTRA) return;
+    if (n > 0) {
+        if (!cfg->extra[n - 1].on) return;
+        lo = cfg->extra[n - 1].lock_min;
+        hi = cfg->extra[n - 1].unlock_min;
+    }
+    snprintf(out, size, "%02u:%02u-%02u:%02u", lo / 60u, lo % 60u, hi / 60u, hi % 60u);
+}
+
+bool flap_set_curfew_window(flap_t *f, int n, const char *text)
+{
+    if (n < 0 || n > FLAP_CURFEW_EXTRA) return false;
+    // the text of one window is that of a list of windows with one entry
+    flap_cfg_t probe;
+    memset(&probe, 0, sizeof probe);
+    uint16_t lo = 0, hi = 0;
+    bool on = text[0] != '\0';
+    if (on) {
+        char a[6], b[6];
+        if (strlen(text) != 11 || text[5] != '-') return false;
+        memcpy(a, text, 5);
+        a[5] = '\0';
+        memcpy(b, text + 6, 5);
+        b[5] = '\0';
+        if (!flap_parse_hhmm(a, &lo) || !flap_parse_hhmm(b, &hi)) return false;
+    }
+    if (n == 0) {
+        if (!on) return false;
+        flap_set_curfew_times(f, lo, hi);
+        return true;
+    }
+    f->cfg.extra[n - 1].lock_min = lo;
+    f->cfg.extra[n - 1].unlock_min = hi;
+    f->cfg.extra[n - 1].on = on;
+    f->cfg_dirty = true;
+    f->curfew_retry_ms = 0;    // the hub curfew follows at once
+    flog(f, "CURFEW window %d: %s", n + 1, on ? text : "not used");
+    publish(f, FLAP_PUB_ALL, 0);
+    return true;
+}
+
+bool flap_set_curfew_extra(flap_t *f, const char *spec)
+{
+    if (!flap_parse_curfew_extra(spec, &f->cfg)) return false;
+    f->cfg_dirty = true;
+    f->curfew_retry_ms = 0;    // the hub curfew follows at once
+    char text[48];
+    flap_format_curfew_extra(&f->cfg, text, sizeof text);
+    flog(f, "CURFEW more windows: %s", text[0] ? text : "none");
+    publish(f, FLAP_PUB_ALL, 0);
+    return true;
+}
+
 bool flap_in_curfew(const flap_t *f, flap_time_t t)
 {
     // a flap using records has no curfew but that of the hub
@@ -424,7 +548,7 @@ bool flap_in_curfew(const flap_t *f, flap_time_t t)
     if (!t.valid) return false;
     uint16_t lo, hi, now = (uint16_t)(t.hour * 60 + t.min);
     flap_curfew_window(f, &lo, &hi);
-    return lo > hi ? (now >= lo || now < hi) : (now >= lo && now < hi);
+    return in_window(lo, hi, now) || (f->st.records.key.valid && in_extra_windows(f, now));
 }
 
 // ---- init and session key ----
@@ -948,8 +1072,16 @@ static bool is_list_length(size_t n)
     return n >= REC_LIST_LEN && (n - REC_LIST_LEN) % LONG_RECORD == 0;
 }
 
+// Keeps the time the flap wrote in a report, with the time the hub heard it.
+static void note_record_clock(flap_t *f, const rec_setting_t *s, flap_time_t t)
+{
+    if (!s->time || !t.valid) return;
+    f->record_clock.flap_utc = s->time;
+    f->record_clock.heard_utc = t.utc;
+}
+
 // True if the report belongs to the reading.
-static bool list_report(flap_t *f, const uint8_t *b, size_t n, int64_t now_ms)
+static bool list_report(flap_t *f, const uint8_t *b, size_t n, int64_t now_ms, flap_time_t t)
 {
     if (!f->list.step) return false;
     const rec_key_t *key = &f->st.records.key;
@@ -959,6 +1091,7 @@ static bool list_report(flap_t *f, const uint8_t *b, size_t n, int64_t now_ms)
         f->list.step = 2;       // place 0, the flap itself, only needs to be acknowledged
     } else if (f->list.step == 2 && is_list_length(n) && rec_read_report(key, b, n, &s) && !s.end) {
         record = s.number;
+        note_record_clock(f, &s, t);
         list_place(f, &s);
         if (s.place >= REC_PLACES) f->list.last = true;
         // the key does not reach the records which follow
@@ -1020,7 +1153,7 @@ void flap_refuse_time(flap_t *f, const char *reason)
     flog(f, "TIME: %s", f->time_set.status);
 }
 
-void flap_set_time(flap_t *f, int64_t now_ms)
+void flap_set_time(flap_t *f, int64_t now_ms, int offset_min)
 {
     const char *why = NULL;
     rec_key_t *key = &f->st.records.key;
@@ -1029,7 +1162,7 @@ void flap_set_time(flap_t *f, int64_t now_ms)
     else if (!f->utc) why = "the clock is not synchronised";
     else if (f->pending_target >= 0 || f->pending_pet || f->time_set.pending) why = "another command is waiting";
     if (!why) {
-        rec_build_time(key, (uint16_t)(key->number + 1), f->utc, frame);
+        rec_build_time(key, (uint16_t)(key->number + 1), f->utc + offset_min * 60, frame);
         if (!f->ops.send_record || !f->ops.send_record(f->ops.ctx, frame, sizeof frame, false)) {
             why = "another command is waiting";
         }
@@ -1045,7 +1178,7 @@ void flap_set_time(flap_t *f, int64_t now_ms)
     f->time_set.number = key->number;
     f->time_set.deadline_ms = now_ms + FLAP_CMD_TIMEOUT_MS;
     snprintf(f->time_set.status, sizeof f->time_set.status, "sent, waiting for the flap");
-    flog(f, "TIME: command %u sent", (unsigned)key->number);
+    flog(f, "TIME: command %u sent%s", (unsigned)key->number, offset_min ? " with an offset" : "");
 }
 
 // The acknowledgement of the time command in flight. True if the report is that.
@@ -1120,7 +1253,7 @@ static void curfew_tick(flap_t *f, flap_time_t t, int64_t now_ms)
     if (!f->st.hub_curfew || !f->st.records.key.valid || !t.valid) return;
     uint16_t lo, hi, now = (uint16_t)(t.hour * 60 + t.min);
     flap_curfew_window(f, &lo, &hi);
-    bool inside = lo > hi ? (now >= lo || now < hi) : (now >= lo && now < hi);
+    bool inside = in_window(lo, hi, now) || in_extra_windows(f, now);
     int want = inside ? FLAP_LOCK_KEEP_IN : FLAP_LOCK_UNLOCKED;
     if (want == f->curfew_applied || f->pending_target >= 0 || f->pending_pet) return;
     if (want == f->curfew_sent && f->st.lock_mode == want) {
@@ -1224,6 +1357,7 @@ static bool hear_report(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
     if (t.valid) rec_hear_report(&f->learn, b, n, t.utc);
     rec_setting_t s;
     if (!rec_read_report(&f->st.records.key, b, n, &s)) return false;
+    note_record_clock(f, &s, t);
     handle_setting_report(f, &s);
     return true;
 }
@@ -2040,7 +2174,7 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
 {
     if (n < 12 || n > 127 || b[0] != 0x01) return;
     flap_session_t *s = learn_key(f, b, n, t);
-    if (list_report(f, b, n, now_ms)) return;
+    if (list_report(f, b, n, now_ms, t)) return;
     if (hear_time_ack(f, b, n)) return;
     if (hear_bare_ack(f, b, n)) return;
     if (hear_report(f, b, n, t)) return;    // a setting, not passages

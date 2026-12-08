@@ -276,6 +276,18 @@ table.pets td {
     overflow-x: auto
 }
 
+/* the curfew windows: only as wide as their times, against the left edge */
+#curfew-table {
+    width: auto;
+    margin-top: 8px
+}
+
+#curfew-table th,
+#curfew-table td {
+    text-align: left;
+    padding: 3px 12px 3px 0
+}
+
 #pets td {
     border-top: 1px solid var(--line);
     padding: 7px 4px
@@ -297,6 +309,7 @@ table.pets td {
 
 .controls select,
 .controls input,
+#curfew-table input,
 #pets select,
 #pets input,
 .passage select {

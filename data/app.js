@@ -95,6 +95,7 @@ function showPets(s) {
 }
 
 let shownTimes;    // the curfew times last put in their fields
+let shownMore;     // the other windows last put in their fields
 
 // The curfew and its times.
 function showCurfew(s, ready) {
@@ -106,6 +107,22 @@ function showCurfew(s, ready) {
         form.elements.lock_at.value = lock_at;
         form.elements.unlock_at.value = unlock_at;
     }
+    // the hub applies the windows of a flap using records, while the curfew is on: the table is
+    // then only shown in that mode, with the three windows after the first. Hidden, its fields are
+    // not sent.
+    const hideTable = !!s.command_key && !enabled;
+    document.getElementById('curfew-times').hidden = hideTable;
+    document.getElementById('curfew-save').hidden = hideTable;
+    document.querySelectorAll('#curfew-table input').forEach(input => { input.disabled = hideTable; });
+    document.querySelectorAll('#curfew-table tr.more').forEach(row => { row.hidden = !s.command_key; });
+    const windows = s.curfew.more || [];
+    if (shownMore !== JSON.stringify(windows)) {
+        shownMore = JSON.stringify(windows);
+        windows.forEach((w, i) => {
+            form.elements[`w${i + 1}l`].value = w ? w.lock_at : '';
+            form.elements[`w${i + 1}u`].value = w ? w.unlock_at : '';
+        });
+    }
     const button = document.getElementById('curfew-button');
     button.disabled = !ready && !enabled;
     button.value = enabled ? 'off' : 'on';
@@ -113,8 +130,12 @@ function showCurfew(s, ready) {
     button.classList.toggle('active', enabled);
     setText('curfew-state', enabled ? 'on' : 'off');
     // a flap using records is kept in by the hub; another one keeps its own curfew
+    const extra = windows.filter(Boolean).length;
     setText('curfew-note', s.command_key
-        ? 'While the curfew is on, the hub keeps the flap in between these times and unlocks it otherwise.'
+        ? (enabled
+            ? `The hub keeps the flap in during these windows${
+                extra ? ` (${extra + 1} in use)` : ''} and unlocks it otherwise.`
+            : `Enable the curfew to see and set its windows (now ${lock_at} to ${unlock_at}): the hub then keeps the flap in during them and unlocks it otherwise.`)
         : `The flap keeps its own curfew: saving writes these times into it${
             flap ? ` (it has ${flap.lock_at} to ${flap.unlock_at})` : ''}.`);
     document.getElementById('curfew-note').hidden = false;
@@ -157,7 +178,16 @@ function showControls(s) {
     setText('chips-state', reading ? 'reading, a few minutes' : s.chip_reading ?? 'read when the flap connects');
     document.getElementById('time-controls').hidden = !s.command_key;
     document.getElementById('time-button').disabled = !s.command_key?.ready;
+    document.getElementById('time-offset').disabled = !s.command_key?.ready;
     setText('time-state', s.time_set ?? 'sends what the other hub sends: UTC, no time zone');
+    const clock = s.record_clock;
+    document.getElementById('clock-state').hidden = !clock;
+    if (clock) {
+        // a report reaches the hub a few seconds after the flap writes it: the flap then seems behind
+        const late = -clock.offset_s;
+        setText('clock-state', `Clock of the flap, in its latest report: ${clock.utc} UTC, `
+            + (late >= 0 ? `${late} s before the hub heard it` : `${-late} s after the hub heard it`));
+    }
 }
 
 function element(tag, attributes, ...children) {

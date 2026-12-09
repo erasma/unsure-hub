@@ -107,6 +107,15 @@ This is the method tested with a flap previously connected to an official hub. T
 
 Unplug any other hub, then press the settings/cog button of the flap (or power-cycle its batteries if it isn't paired to another hub). This path has not been confirmed with the current replies: if it stops at `beaconreq`, use the take-over method.
 
+Seen on a flap using records that was following the address of an official hub (2026-12-09), after **Build it again** gave the hub the address built from its own MAC, with the official hub unplugged and never plugged back:
+
+* The flap did not follow by itself: its frames, sent to the old address, were dropped by the radio, and it sent nothing else for the 9 minutes watched.
+* After the button of the flap was pressed, it sent `beaconreq`, `assoc` and `start` and went on checking in every 5 s.
+* Its **session and the command key learnt earlier were kept**: the hub does not send the `0e` message with which the official hub opens a session. The memory of the flap was read with that key (the four chips, with their access), after the flap had repeated for a while a record of its lock mode instead of answering, which the log shows as `answer not understood`; the first reading ended 30 minutes after, a second one at once.
+* The button of the flap also starts its adding of a pet, which the hub reads as `a pet was added at the flap`.
+
+So the key is tied to the session of the flap, not seen to depend on the radio address; but a new session (batteries, another hub opening one) still needs the key to be captured again in [listening mode](#listening). Going back to the address of the other hub, before the flap re-associates, makes it follow again with the same session.
+
 <a id="listening"></a>
 
 #### Listening mode

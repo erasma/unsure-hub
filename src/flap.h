@@ -269,6 +269,7 @@ typedef struct {
         uint16_t request, ack;  // numbers of the request and of the record
         uint32_t chips;         // bit place-1 = a chip was read there
         int64_t next_ms, deadline_ms;
+        int64_t shown_ms;       // not before: the next answer not understood to log
         char status[64];        // for the user, "" before the first reading
     } list;
     struct {                    // setting the time of a flap using records

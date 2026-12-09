@@ -1186,21 +1186,30 @@ void flap_request_state(flap_t *f, uint8_t type, int64_t now_ms)
     flog(f, "STATE: request %02x number %u sent", type, number);
 }
 
+// The plain bytes of a report of the session as far as the key goes, then the rest as received:
+// what to log of a frame which is not understood. False if it is not a report of the session.
+static bool describe_report(const flap_t *f, const uint8_t *b, size_t n, uint8_t p[REC_KEY_LEN], char *text,
+                            size_t size)
+{
+    size_t known = rec_plain(&f->st.records.key, b, n, p);
+    if (!known) return false;
+    // a record of the flap: its length at byte 6, its type at byte 7 (00 = an acknowledgement)
+    size_t at = (size_t)snprintf(text, size, "%u bytes, record of %u, type %02x:", (unsigned)n, (unsigned)p[6], p[7]);
+    for (size_t i = 4; i < n && at + 4 < size; i++) {
+        // the key stops at REC_KEY_LEN: the rest is as received
+        at += (size_t)snprintf(text + at, size - at, "%s%02x", i == REC_KEY_LEN ? " | " : i == 4 ? " " : "",
+                               i < known ? p[i] : b[i]);
+    }
+    return true;
+}
+
 // Logs a report heard while a state was asked for, and acknowledges its record.
 static void probe_report(flap_t *f, const uint8_t *b, size_t n, int64_t now_ms)
 {
     uint8_t p[REC_KEY_LEN] = { 0 };
-    size_t known = rec_plain(&f->st.records.key, b, n, p);
-    if (!known) return;
     char text[160];
-    // a record of the flap: its length at byte 6, its type at byte 7 (00 = an acknowledgement)
-    size_t at = (size_t)snprintf(text, sizeof text, "STATE: %u bytes, record of %u, type %02x:", (unsigned)n,
-                                 (unsigned)p[6], p[7]);
-    for (size_t i = 4; i < n && at + 4 < sizeof text; i++) {
-        // the key stops at REC_KEY_LEN: the rest is as received
-        at += (size_t)snprintf(text + at, sizeof text - at, "%s%02x", i == REC_KEY_LEN ? " | " : i == 4 ? " " : "", i < known ? p[i] : b[i]);
-    }
-    flog(f, "%s", text);
+    if (!describe_report(f, b, n, p, text, sizeof text)) return;
+    flog(f, "STATE: %s", text);
     uint16_t record = (uint16_t)(p[10] << 8 | p[9]);
     if (p[7] == 0 || record == f->probe.acked || !f->utc) return;     // an acknowledgement needs none
     uint8_t frame[REC_ACK_LEN];
@@ -2236,6 +2245,15 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
     flap_session_t *s = learn_key(f, b, n, t);
     if (f->probe.pending) probe_report(f, b, n, now_ms);
     if (list_report(f, b, n, now_ms, t)) return;
+    if (f->list.step && now_ms >= f->list.shown_ms) {
+        // the flap answers a reading with something else: tell what, at most every 5 s
+        uint8_t p[REC_KEY_LEN] = { 0 };
+        char text[160];
+        if (describe_report(f, b, n, p, text, sizeof text)) {
+            f->list.shown_ms = now_ms + 5000;
+            flog(f, "CHIPS: answer not understood, %s", text);
+        }
+    }
     if (hear_time_ack(f, b, n)) return;
     if (hear_bare_ack(f, b, n)) return;
     if (hear_report(f, b, n, t)) return;    // a setting, not passages

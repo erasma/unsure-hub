@@ -417,8 +417,8 @@ bool flap_set_curfew_extra(flap_t *f, const char *spec);
 void flap_format_curfew_extra(const flap_cfg_t *cfg, char *out, size_t size);
 bool flap_parse_curfew_extra(const char *spec, flap_cfg_t *cfg);
 // One window by number, 0 = the first one (the times of flap_set_curfew_times), 1 to 3 = the
-// others, as "HH:MM-HH:MM" or "" when not used (never for the first). False, and nothing
-// changed, if the text is not that.
+// others, as "HH:MM-HH:MM" or "" when not used (the first one only for a flap using records).
+// False, and nothing changed, if the text is not that.
 void flap_format_curfew_window(const flap_cfg_t *cfg, int n, char *out, size_t size);
 bool flap_set_curfew_window(flap_t *f, int n, const char *text);
 // Writes those times into a flap keeping its own curfew, one register per check-in; nothing

@@ -40,6 +40,8 @@ typedef struct {
 
 extern hub_cfg_t g_cfg;
 
+// The radio address built from the MAC of this chip, used until another is chosen.
+void cfg_default_address(uint8_t out[8]);
 void cfg_load(void);
 void cfg_save(void);
 void cfg_sanitize(hub_cfg_t *c);

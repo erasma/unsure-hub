@@ -60,12 +60,12 @@ static size_t broadcast_request(const uint8_t *src)
 
 static listen_frame_t from_flap(listen_t *l, unsigned type, const uint8_t *payload, size_t n)
 {
-    return listen_parse(l, frame, unicast(type, PAN, HUB, FLAP, payload, n), PAN);
+    return listen_parse(l, frame, unicast(type, PAN, HUB, FLAP, payload, n), PAN, 0);
 }
 
 static listen_frame_t from_hub(listen_t *l, unsigned type, const uint8_t *payload, size_t n)
 {
-    return listen_parse(l, frame, unicast(type, PAN, FLAP, HUB, payload, n), PAN);
+    return listen_parse(l, frame, unicast(type, PAN, FLAP, HUB, payload, n), PAN, 0);
 }
 
 // frame is evaluated once: parsing it changes what is known
@@ -76,13 +76,13 @@ static void test_joining_is_logged_like_our_own_frames(void)
 {
     listen_t l = { 0 };
     const uint8_t request[] = { 0x07, 0x2f }, answer[] = { 0xff, 0x4f, 0, 0, 0x7e, 0x02, 0 };
-    listen_frame_t f = listen_parse(&l, frame, broadcast_request(FLAP), PAN);
+    listen_frame_t f = listen_parse(&l, frame, broadcast_request(FLAP), PAN, 0);
     EXPECT(f, LISTEN_FLAP, "beaconreq ");
     CHECK(f.len == 2 && !memcmp(f.payload, request, 2) && !f.report && !f.new_hub);
 
-    f = listen_parse(&l, frame, beacon(HUB, answer, sizeof answer), PAN);
+    f = listen_parse(&l, frame, beacon(HUB, answer, sizeof answer), PAN, 0);
     EXPECT(f, LISTEN_HUB, "txbeacon ");
-    CHECK(f.len == sizeof answer && f.new_hub && !memcmp(l.hub, HUB, 8));
+    CHECK(f.len == sizeof answer && f.new_hub && l.count == 2 && !memcmp(l.peer[1].addr, HUB, 8) && l.peer[1].role == LISTEN_ROLE_HUB);
 
     const uint8_t assoc[] = { 0x01, 0x8e }, response[] = { 0x02, 0x01, 0x00, 0x00 };
     f = from_flap(&l, COMMAND, assoc, sizeof assoc);
@@ -130,9 +130,9 @@ static void test_sender_told_by_the_addresses(void)
     listen_t l = { 0 };
     const uint8_t report[] = { 0x01, 0x12, 0xa1, 0xb2 };
     size_t n = unicast(DATA, PAN, HUB, FLAP, report, sizeof report);
-    listen_frame_t f = listen_parse(&l, frame, n, PAN);
+    listen_frame_t f = listen_parse(&l, frame, n, PAN, 0);
     EXPECT(f, LISTEN_UNKNOWN, "raw ");
-    CHECK(f.payload == frame && f.len == n && !f.report && !l.has_flap && !l.has_hub);
+    CHECK(f.payload == frame && f.len == n && !f.report && l.count == 0);
 
     // once a check-in has shown the flap, the frames it receives come from the hub
     const uint8_t online[] = { 0x08, 0x10, 0x00 };
@@ -156,7 +156,7 @@ static void test_a_change_of_hub_is_told(void)
     CHECK(from_hub(&l, DATA, sleep, sizeof sleep).new_hub);
     CHECK(!from_hub(&l, DATA, sleep, sizeof sleep).new_hub);
     size_t n = unicast(DATA, PAN, FLAP, OTHER, sleep, sizeof sleep);
-    CHECK(listen_parse(&l, frame, n, PAN).new_hub && !memcmp(l.hub, OTHER, 8));
+    CHECK(listen_parse(&l, frame, n, PAN, 0).new_hub && l.count == 2 && !memcmp(l.peer[1].addr, OTHER, 8));
 }
 
 static void test_other_frames_are_ignored(void)
@@ -164,22 +164,22 @@ static void test_other_frames_are_ignored(void)
     listen_t l = { 0 };
     const uint8_t online[] = { 0x08, 0x10, 0x00 };
     // another network, including its broadcasts
-    CHECK(listen_parse(&l, frame, unicast(DATA, 0x1a62, HUB, OTHER, online, sizeof online), PAN).from
+    CHECK(listen_parse(&l, frame, unicast(DATA, 0x1a62, HUB, OTHER, online, sizeof online), PAN, 0).from
           == LISTEN_IGNORED);
-    CHECK(listen_parse(&l, frame, unicast(DATA, 0xffff, HUB, OTHER, online, sizeof online), PAN).from
+    CHECK(listen_parse(&l, frame, unicast(DATA, 0xffff, HUB, OTHER, online, sizeof online), PAN, 0).from
           == LISTEN_IGNORED);
     // radio acknowledgement
     const uint8_t mac_ack[] = { 0x02, 0x00, 0x07 };
-    CHECK(listen_parse(&l, mac_ack, sizeof mac_ack, PAN).from == LISTEN_IGNORED);
+    CHECK(listen_parse(&l, mac_ack, sizeof mac_ack, PAN, 0).from == LISTEN_IGNORED);
     // short source address
     const uint8_t zigbee[] = { 0x61, 0x88, 1, PAN & 0xff, PAN >> 8, 0, 0, 1, 0, 0x08, 0x00 };
-    CHECK(listen_parse(&l, zigbee, sizeof zigbee, PAN).from == LISTEN_IGNORED);
+    CHECK(listen_parse(&l, zigbee, sizeof zigbee, PAN, 0).from == LISTEN_IGNORED);
     // truncated anywhere, down to a header without payload
     size_t n = unicast(DATA, PAN, HUB, FLAP, online, sizeof online);
     for (size_t cut = 0; cut <= n - sizeof online; cut++) {
-        CHECK(listen_parse(&l, frame, cut, PAN).from == LISTEN_IGNORED);
+        CHECK(listen_parse(&l, frame, cut, PAN, 0).from == LISTEN_IGNORED);
     }
-    CHECK(!l.has_flap && !l.has_hub);
+    CHECK(l.count == 0);
 }
 
 static void test_garbage_is_safe(void)
@@ -195,9 +195,47 @@ static void test_garbage_is_safe(void)
             frame[3] = PAN & 0xff;
             frame[4] = PAN >> 8;
         }
-        listen_frame_t f = listen_parse(&l, frame, n, PAN);
+        listen_frame_t f = listen_parse(&l, frame, n, PAN, 0);
         if (f.from != LISTEN_IGNORED) CHECK(f.tag && f.len && f.payload >= frame && f.payload + f.len <= frame + n);
     }
+}
+
+// Every hub of the network is kept, with the frames it sent, and a log can follow one of them.
+static void test_several_hubs_are_kept(void)
+{
+    listen_t l = { 0 };
+    const uint8_t online[] = { 0x08, 0x10, 0x00 }, sleep[] = { 0x09, 0x20, 0x10 };
+    size_t n = unicast(DATA, PAN, HUB, FLAP, online, sizeof online);
+    CHECK(listen_parse(&l, frame, n, PAN, 100).from == LISTEN_FLAP);
+    n = unicast(DATA, PAN, FLAP, HUB, sleep, sizeof sleep);
+    listen_frame_t first = listen_parse(&l, frame, n, PAN, 101);
+    CHECK(first.new_hub && listen_involves(&first, HUB) && listen_involves(&first, FLAP) && !listen_involves(&first, OTHER));
+    n = unicast(DATA, PAN, FLAP, OTHER, sleep, sizeof sleep);
+    listen_frame_t second = listen_parse(&l, frame, n, PAN, 105);
+    CHECK(second.new_hub && listen_involves(&second, OTHER) && !listen_involves(&second, HUB));
+    n = unicast(DATA, PAN, FLAP, HUB, sleep, sizeof sleep);
+    CHECK(!listen_parse(&l, frame, n, PAN, 110).new_hub);
+    // the flap, the first hub twice, the second once
+    CHECK(l.count == 3);
+    CHECK(l.peer[0].role == LISTEN_ROLE_FLAP && l.peer[0].frames == 1 && l.peer[0].last == 100);
+    CHECK(l.peer[1].role == LISTEN_ROLE_HUB && l.peer[1].frames == 2 && l.peer[1].last == 110);
+    CHECK(l.peer[2].role == LISTEN_ROLE_HUB && l.peer[2].frames == 1 && !memcmp(l.peer[2].addr, OTHER, 8));
+    // a flap beacon request goes to nobody: no hub log shows it
+    listen_frame_t request = listen_parse(&l, frame, broadcast_request(FLAP), PAN, 120);
+    CHECK(request.from == LISTEN_FLAP && !listen_involves(&request, HUB));
+}
+
+// When the table is full, more addresses are not kept, and the frames are still told.
+static void test_the_table_is_bounded(void)
+{
+    listen_t l = { 0 };
+    const uint8_t sleep[] = { 0x09, 0x20, 0x10 };
+    for (int i = 0; i < LISTEN_PEERS + 4; i++) {
+        uint8_t hub[8] = { 1, 2, 3, 4, 5, 6, 7, (uint8_t)i };
+        size_t n = unicast(DATA, PAN, FLAP, hub, sleep, sizeof sleep);
+        CHECK(listen_parse(&l, frame, n, PAN, i).from == LISTEN_HUB);
+    }
+    CHECK(l.count == LISTEN_PEERS);
 }
 
 int main(void)
@@ -207,6 +245,8 @@ int main(void)
     test_sender_told_by_the_addresses();
     test_a_change_of_hub_is_told();
     test_other_frames_are_ignored();
+    test_several_hubs_are_kept();
+    test_the_table_is_bounded();
     test_garbage_is_safe();
     printf("All listen tests passed\n");
     return 0;

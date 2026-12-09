@@ -35,6 +35,8 @@
 #include "debug_log.h"
 #include "hub.h"
 #include "hub_config.h"
+#include <time.h>
+
 #include "listen.h"
 #include "ota.h"
 #include "status_led.h"
@@ -73,6 +75,9 @@ static volatile bool r154_started;
 // acknowledgements (promiscuous mode), and the frames of both are logged like our own.
 static volatile bool listening;
 static listen_t heard;
+static portMUX_TYPE heard_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t listen_filter[8];     // the hub the log follows, while has_filter
+static volatile bool has_filter;
 
 static volatile bool dev_online;
 static volatile int64_t last_beacon_us;
@@ -168,10 +173,67 @@ bool hub_listening(void)
     return listening;
 }
 
+int hub_heard(listen_peer_t *out, int max)
+{
+    taskENTER_CRITICAL(&heard_mux);
+    int n = heard.count < max ? heard.count : max;
+    memcpy(out, heard.peer, (size_t)n * sizeof *out);
+    taskEXIT_CRITICAL(&heard_mux);
+    return n;
+}
+
+bool hub_get_listen_filter(uint8_t out[8])
+{
+    taskENTER_CRITICAL(&heard_mux);
+    bool on = has_filter;
+    if (on) memcpy(out, listen_filter, 8);
+    taskEXIT_CRITICAL(&heard_mux);
+    return on;
+}
+
+void hub_set_listen_filter(const uint8_t addr[8])
+{
+    taskENTER_CRITICAL(&heard_mux);
+    has_filter = addr != NULL;
+    if (addr) memcpy(listen_filter, addr, 8);
+    taskEXIT_CRITICAL(&heard_mux);
+    if (addr) {
+        char t[24];
+        snprintf(t, sizeof t, "%02x%02x%02x%02x%02x%02x%02x%02x", addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7]);
+        hub_log_str("listen ", t);
+    }
+}
+
+void hub_get_address(uint8_t out[8])
+{
+    memcpy(out, hub_mac, 8);
+}
+
+void hub_default_address(uint8_t out[8])
+{
+    cfg_default_address(out);
+}
+
+void hub_set_address(const uint8_t addr[8])
+{
+    memcpy(hub_mac, addr, 8);
+    memcpy(g_cfg.hub_mac, addr, 8);
+    if (r154_started) esp_ieee802154_set_extended_address(hub_mac);
+    cfg_save();
+    char t[24];
+    snprintf(t, sizeof t, "%02x%02x%02x%02x%02x%02x%02x%02x", addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7]);
+    hub_log_str("address ", t);
+}
+
 void hub_set_listening(bool on)
 {
     if (on == listening) return;
-    if (on) memset(&heard, 0, sizeof heard);
+    if (on) {
+        taskENTER_CRITICAL(&heard_mux);
+        memset(&heard, 0, sizeof heard);
+        has_filter = false;
+        taskEXIT_CRITICAL(&heard_mux);
+    }
     listening = on;         // first: nothing may be sent from now on
     taskENTER_CRITICAL(&cmd_mux);
     cmd_retries = 0;
@@ -519,12 +581,15 @@ static void listen_frame(const rxf_t *r)
 {
     int len = r->len - 2;    // strip FCS
     if (len < 3) return;
-    listen_frame_t f = listen_parse(&heard, r->d, (size_t)len, HUB_PAN);
+    taskENTER_CRITICAL(&heard_mux);
+    listen_frame_t f = listen_parse(&heard, r->d, (size_t)len, HUB_PAN, (int64_t)time(NULL));
+    bool shown = !has_filter || listen_involves(&f, listen_filter);
+    taskEXIT_CRITICAL(&heard_mux);
     if (f.from == LISTEN_IGNORED) return;
     last_rssi = r->rssi;
-    // the address to set as "Hub radio address" to take the flap over from that hub
-    if (f.new_hub) hub_log("listen-hub ", heard.hub, 8);
-    hub_log(f.tag, f.payload, (int)f.len);
+    // the table of the status page offers its addresses: this tells when a new hub is heard
+    if (f.new_hub && shown) hub_log("listen-hub ", f.src, 8);
+    if (shown) hub_log(f.tag, f.payload, (int)f.len);
     // its commands teach how to send them: see record.h
     if (!strcmp(f.tag, "txcmd ")) bridge_on_hub_frame(f.payload, (int)f.len);
     if (f.report) {

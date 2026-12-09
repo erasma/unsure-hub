@@ -40,31 +40,43 @@
             </select>
             <button type="submit" class="btn btn-light btn-small" disabled>Set</button>
         </form>
-        <form method="POST" action="/command" id="curfew-controls">
-            <div class="controls">
-                <span><strong>Curfew :</strong> <span id="curfew-state">-</span></span>
-                <button type="submit" class="btn btn-light btn-small" id="curfew-save">Save times</button>
-                <button type="submit" class="btn btn-light btn-small" name="curfew" value="on" id="curfew-button"
-                        disabled>Enable curfew</button>
-            </div>
-            <div class="table-scroll" id="curfew-times">
-                <table class="pets" id="curfew-table">
-                    <thead><tr><th>Window</th><th>From</th><th>To</th></tr></thead>
-                    <tbody>
-                        <tr><td>1</td><td><input type="time" name="lock_at" required></td>
-                            <td><input type="time" name="unlock_at" required></td></tr>
-                        <tr class="more" hidden><td>2</td><td><input type="time" name="w1l"></td>
-                            <td><input type="time" name="w1u"></td></tr>
-                        <tr class="more" hidden><td>3</td><td><input type="time" name="w2l"></td>
-                            <td><input type="time" name="w2u"></td></tr>
-                        <tr class="more" hidden><td>4</td><td><input type="time" name="w3l"></td>
-                            <td><input type="time" name="w3u"></td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </form>
-        <p class="muted" id="curfew-note" hidden></p>
-        <div class="section-title"><h3>Pets</h3></div>
+    </section>
+    <section class="card">
+        <details open id="curfew-card">
+            <summary>Curfew <span class="muted" id="curfew-summary"></span></summary>
+            <form method="POST" action="/command" id="curfew-controls">
+                <div class="controls">
+                    <span><strong>Curfew :</strong> <span id="curfew-state">-</span></span>
+                    <button type="submit" class="btn btn-light btn-small" name="curfew" value="on" id="curfew-button"
+                            disabled>Enable curfew</button>
+                </div>
+                <div class="table-scroll" id="curfew-times">
+                    <table class="pets" id="curfew-table">
+                        <thead><tr><th>Window</th><th>From</th><th>To</th><th></th></tr></thead>
+                        <tbody>
+                            <tr><td>1</td><td><input type="time" name="lock_at"></td>
+                                <td><input type="time" name="unlock_at"></td>
+                                <td><button type="button" class="btn btn-light btn-small clear" title="Clear this window">✕</button></td></tr>
+                            <tr class="more"><td>2</td><td><input type="time" name="w1l"></td>
+                                <td><input type="time" name="w1u"></td>
+                                <td><button type="button" class="btn btn-light btn-small clear" title="Clear this window">✕</button></td></tr>
+                            <tr class="more"><td>3</td><td><input type="time" name="w2l"></td>
+                                <td><input type="time" name="w2u"></td>
+                                <td><button type="button" class="btn btn-light btn-small clear" title="Clear this window">✕</button></td></tr>
+                            <tr class="more"><td>4</td><td><input type="time" name="w3l"></td>
+                                <td><input type="time" name="w3u"></td>
+                                <td><button type="button" class="btn btn-light btn-small clear" title="Clear this window">✕</button></td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="controls" id="curfew-save"><button type="submit" class="btn btn-light btn-small">Save times</button></div>
+            </form>
+            <p class="muted" id="curfew-note" hidden></p>
+        </details>
+    </section>
+    <section class="card">
+        <details open id="pets-card">
+        <summary>Pets <span class="muted" id="pets-summary"></span></summary>
         <div id="pets" class="table-scroll"></div>
         <p class="muted" id="access-note" hidden>Keep Out lets a pet go out but not back in, and Locked stops it both
             ways: mind where it is, as it may be shut outside.</p>
@@ -73,20 +85,12 @@
                     disabled>Read the chips of the flap</button>
             <span class="muted" id="chips-state"></span>
         </form>
-        <form method="POST" action="/command" class="controls" id="time-controls" hidden>
-            <button type="submit" class="btn btn-light btn-small" name="time" value="set" id="time-button"
-                    disabled>Set the time of the flap</button>
-            <label class="muted" title="Send the time moved by this many minutes, to test the flap: 0 sends the right time">
-                offset <input type="number" name="offset" value="0" min="-720" max="720" step="1" id="time-offset"
-                              style="width:5em"> min</label>
-            <span class="muted" id="time-state"></span>
-        </form>
-        <p class="muted" id="clock-state" hidden></p>
         <div id="new-chips"></div>
         <details id="ignored-chips" hidden>
             <summary class="muted">Ignored chips</summary>
             <p class="muted">Chips of forgotten pets: reading the flap no longer adds them. Name one to add it back.</p>
             <div id="ignored-list"></div>
+        </details>
         </details>
     </section>
     <section class="card">
@@ -102,20 +106,38 @@
         </form>
     </section>
     <section class="card">
-        <div class="section-title"><h3>Listening mode</h3></div>
-        <p class="muted">To follow the exchanges of the flap with another hub: this one sends nothing and logs the
-            frames of both in the debug log, as its own (<code>tx…</code> for those the other hub sends). Start
-            listening before plugging the other hub in, and unplug that hub before stopping. Kept across
-            restarts.</p>
-        <form method="POST" action="/listen" id="listen">
-            <p><strong>State :</strong> <span id="listen-state">-</span></p>
-            <button type="submit" class="btn btn-light btn-small" name="action" value="on" id="listen-button"
-                    disabled>Start listening</button>
-        </form>
-    </section>
-    <section class="card">
         <details id="debug">
-            <summary>Debug log</summary>
+            <summary>Debug <span class="muted" id="debug-summary"></span></summary>
+            <div class="section-title"><h3>Listening mode</h3></div>
+            <p class="muted">To follow the exchanges of the flap with any hub: this one sends nothing and logs every
+                frame of the network, whatever the radio address of the hubs. Start listening before plugging a hub
+                in, and unplug it before stopping.</p>
+            <form method="POST" action="/listen" id="listen" class="controls">
+                <span><strong>State :</strong> <span id="listen-state">-</span></span>
+                <button type="submit" class="btn btn-light btn-small" name="action" value="on" id="listen-button"
+                        disabled>Start listening</button>
+            </form>
+            <p><strong>Radio address of this hub :</strong> <code id="hub-address">-</code>
+                <span class="muted" id="hub-address-note"></span>
+                <span id="hub-address-reset"></span></p>
+            <div id="heard" class="table-scroll"></div>
+            <form method="POST" action="/listen" class="controls" id="listen-filter" hidden>
+                <label class="muted">Log of <select name="filter" id="listen-filter-list"></select></label>
+                <button type="submit" class="btn btn-light btn-small">Show</button>
+                <span class="muted">The frames of that hub, and those of the flap to it.</span>
+            </form>
+            <div class="section-title" id="clock-title" hidden><h3>Clock of the flap</h3></div>
+            <form method="POST" action="/command" class="controls" id="time-controls" hidden>
+                <button type="submit" class="btn btn-light btn-small" name="time" value="set" id="time-button"
+                        disabled>Set the time of the flap</button>
+                <label class="muted" title="Send the time moved by this many minutes, to test the flap: 0 sends the right time">
+                    offset <input type="number" name="offset" value="0" min="-720" max="720" step="1" id="time-offset"
+                                  style="width:5em"> min</label>
+                <span class="muted" id="time-state"></span>
+            </form>
+            <p class="muted" id="clock-state" hidden></p>
+
+            <div class="section-title"><h3>Log</h3></div>
             <p id="radio" class="muted">Loading…</p>
             <p><button type="button" class="btn btn-light btn-small" id="save-log">Save the log</button>
                 <button type="button" class="btn btn-light btn-small" id="clear-log">Clear the log</button>

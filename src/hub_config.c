@@ -31,15 +31,20 @@ void cfg_save(void)
     nvs_close(h);
 }
 
+void cfg_default_address(uint8_t out[8])
+{
+    uint8_t base_mac[6] = { 0 };
+    esp_read_mac(base_mac, ESP_MAC_WIFI_STA);
+    out[0] = 0x80; out[1] = 0x1f; out[2] = 0x12;
+    out[3] = 0xff; out[4] = 0xfe;
+    out[5] = base_mac[3]; out[6] = base_mac[4]; out[7] = base_mac[5];
+}
+
 void cfg_load(void)
 {
     // nothing is compiled in: with nothing saved, the hub opens its setup access point
     memset(&g_cfg, 0, sizeof g_cfg);
-    uint8_t base_mac[6] = { 0 };
-    esp_read_mac(base_mac, ESP_MAC_WIFI_STA);
-    g_cfg.hub_mac[0] = 0x80; g_cfg.hub_mac[1] = 0x1f; g_cfg.hub_mac[2] = 0x12;
-    g_cfg.hub_mac[3] = 0xff; g_cfg.hub_mac[4] = 0xfe;
-    g_cfg.hub_mac[5] = base_mac[3]; g_cfg.hub_mac[6] = base_mac[4]; g_cfg.hub_mac[7] = base_mac[5];
+    cfg_default_address(g_cfg.hub_mac);
 
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {

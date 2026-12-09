@@ -47,9 +47,18 @@ static bool parse_mac(const uint8_t *d, size_t len, uint16_t pan, mac_t *m)
     return dst_pan == pan || src_pan == pan || (dst_pan == 0xffff && m->payload[0] == 0x07);
 }
 
-static bool is(bool known, const uint8_t *address, const uint8_t *other)
+static listen_peer_t *find(listen_t *l, const uint8_t *address)
 {
-    return known && other && !memcmp(address, other, 8);
+    if (!address) return NULL;
+    for (unsigned i = 0; i < l->count; i++) {
+        if (!memcmp(l->peer[i].addr, address, 8)) return &l->peer[i];
+    }
+    return NULL;
+}
+
+static unsigned role_of(const listen_t *l, const uint8_t *address)
+{
+    return find((listen_t *)l, address) ? find((listen_t *)l, address)->role : LISTEN_ROLE_UNKNOWN;
 }
 
 static listen_from_t sender(const listen_t *l, const mac_t *m)
@@ -62,10 +71,13 @@ static listen_from_t sender(const listen_t *l, const mac_t *m)
     if (m->type == MAC_DATA && (op == 0x08 || op == 0x13)) return LISTEN_FLAP;
     if (m->type == MAC_DATA && (op == 0x09 || op == 0x14)) return LISTEN_HUB;
     // the others (0x01, 0x02, 0x0a...) go both ways: the addresses tell
-    if (is(l->has_hub, l->hub, m->src)) return LISTEN_HUB;
-    if (is(l->has_flap, l->flap, m->src)) return LISTEN_FLAP;
-    if (is(l->has_flap, l->flap, m->dst)) return LISTEN_HUB;
-    if (is(l->has_hub, l->hub, m->dst)) return LISTEN_FLAP;
+    switch (role_of(l, m->src)) {
+    case LISTEN_ROLE_HUB: return LISTEN_HUB;
+    case LISTEN_ROLE_FLAP: return LISTEN_FLAP;
+    default: break;
+    }
+    if (role_of(l, m->dst) == LISTEN_ROLE_FLAP) return LISTEN_HUB;
+    if (role_of(l, m->dst) == LISTEN_ROLE_HUB) return LISTEN_FLAP;
     return LISTEN_UNKNOWN;
 }
 
@@ -105,7 +117,29 @@ static const char *hub_tag(listen_t *l, const mac_t *m)
     }
 }
 
-listen_frame_t listen_parse(listen_t *l, const uint8_t *frame, size_t len, uint16_t pan)
+// Notes a frame sent by this address, with the role the frame told.
+static bool note(listen_t *l, const uint8_t *address, unsigned role, int64_t now)
+{
+    listen_peer_t *p = find(l, address);
+    bool created = false;
+    if (!p && l->count < LISTEN_PEERS) {
+        p = &l->peer[l->count++];
+        memcpy(p->addr, address, 8);
+        created = true;
+    }
+    if (!p) return false;
+    p->role = (uint8_t)role;
+    p->frames++;
+    p->last = now;
+    return created;
+}
+
+bool listen_involves(const listen_frame_t *f, const uint8_t addr[8])
+{
+    return (f->src && !memcmp(f->src, addr, 8)) || (f->dst && !memcmp(f->dst, addr, 8));
+}
+
+listen_frame_t listen_parse(listen_t *l, const uint8_t *frame, size_t len, uint16_t pan, int64_t now)
 {
     listen_frame_t f = { .from = LISTEN_IGNORED };
     mac_t m;
@@ -113,16 +147,15 @@ listen_frame_t listen_parse(listen_t *l, const uint8_t *frame, size_t len, uint1
     f.from = sender(l, &m);
     f.payload = m.payload;
     f.len = m.len;
+    f.src = m.src;
+    f.dst = m.dst;
     if (f.from == LISTEN_FLAP) {
         f.tag = flap_tag(l, &m);
         f.report = m.type == MAC_DATA && m.payload[0] == 0x01 && m.len > 2;
-        memcpy(l->flap, m.src, 8);
-        l->has_flap = true;
+        note(l, m.src, LISTEN_ROLE_FLAP, now);
     } else if (f.from == LISTEN_HUB) {
         f.tag = hub_tag(l, &m);
-        f.new_hub = !is(l->has_hub, l->hub, m.src);
-        memcpy(l->hub, m.src, 8);
-        l->has_hub = true;
+        f.new_hub = note(l, m.src, LISTEN_ROLE_HUB, now);
     } else {
         f.tag = "raw ";    // nothing is lost: logged as heard
         f.payload = frame;

@@ -516,7 +516,7 @@ static void publish_discovery(void)
         cJSON_AddStringToObject(window, "entity_category", "config");
         cJSON_AddNumberToObject(window, "min", n == 1 ? 11 : 0);
         cJSON_AddNumberToObject(window, "max", 11);
-        cJSON_AddStringToObject(window, "pattern", n == 1 ? "^\\d\\d:\\d\\d-\\d\\d:\\d\\d$" : "^(\\d\\d:\\d\\d-\\d\\d:\\d\\d)?$");
+        cJSON_AddStringToObject(window, "pattern", "^(\\d\\d:\\d\\d-\\d\\d:\\d\\d)?$");
         snprintf(subtopic, sizeof subtopic, "curfew/window/%d", n);
         add_topic(window, "state_topic", subtopic);
         snprintf(subtopic, sizeof subtopic, "curfew/window/%d/set", n);

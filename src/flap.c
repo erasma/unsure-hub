@@ -407,6 +407,8 @@ void flap_curfew_window(const flap_t *f, uint16_t *lock_min, uint16_t *unlock_mi
 void flap_set_curfew_times(flap_t *f, uint16_t lock_min, uint16_t unlock_min)
 {
     if (lock_min >= 24 * 60 || unlock_min >= 24 * 60) return;
+    // the same time twice is a window never in: only for the hub applying the curfew to a flap using records
+    if (lock_min == unlock_min && !f->st.records.key.valid) return;
     f->cfg.fallback_lock_min = lock_min;
     f->cfg.fallback_unlock_min = unlock_min;
     f->cfg_dirty = true;
@@ -488,6 +490,7 @@ void flap_format_curfew_window(const flap_cfg_t *cfg, int n, char *out, size_t s
     uint16_t lo = cfg->fallback_lock_min, hi = cfg->fallback_unlock_min;
     out[0] = '\0';
     if (n < 0 || n > FLAP_CURFEW_EXTRA) return;
+    if (n == 0 && lo == hi) return;      // the first window may be empty
     if (n > 0) {
         if (!cfg->extra[n - 1].on) return;
         lo = cfg->extra[n - 1].lock_min;
@@ -514,7 +517,8 @@ bool flap_set_curfew_window(flap_t *f, int n, const char *text)
         if (!flap_parse_hhmm(a, &lo) || !flap_parse_hhmm(b, &hi)) return false;
     }
     if (n == 0) {
-        if (!on) return false;
+        // empty: no first window, only for a flap using records, which has the others
+        if (!on && !f->st.records.key.valid) return false;
         flap_set_curfew_times(f, lo, hi);
         return true;
     }

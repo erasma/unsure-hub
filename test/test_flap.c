@@ -1432,7 +1432,7 @@ static void test_records_curfew_other_windows(void)
     CHECK(flap_set_curfew_window(&f, 0, "20:15-06:45") && f.cfg.fallback_lock_min == 20 * 60 + 15 &&
           f.cfg.fallback_unlock_min == 6 * 60 + 45);
     CHECK(flap_set_curfew_window(&f, 2, "12:00-13:00") && f.cfg.extra[1].on);
-    CHECK(!flap_set_curfew_window(&f, 0, "") && !flap_set_curfew_window(&f, 1, "12:00") &&
+    CHECK(!flap_set_curfew_window(&f, 1, "12:00") &&
           !flap_set_curfew_window(&f, 4, "12:00-13:00") && !flap_set_curfew_window(&f, 1, "25:00-13:00"));
     flap_format_curfew_window(&f.cfg, 0, text, sizeof text);
     CHECK(!strcmp(text, "20:15-06:45"));
@@ -1441,6 +1441,13 @@ static void test_records_curfew_other_windows(void)
     CHECK(flap_set_curfew_window(&f, 2, "") && !f.cfg.extra[1].on);
     flap_format_curfew_window(&f.cfg, 2, text, sizeof text);
     CHECK(!text[0]);
+    // the first window may be empty: it is then never in, and shown as nothing
+    CHECK(flap_set_curfew_window(&f, 0, "") && f.cfg.fallback_lock_min == f.cfg.fallback_unlock_min);
+    flap_format_curfew_window(&f.cfg, 0, text, sizeof text);
+    CHECK(!text[0] && !flap_in_curfew(&f, clock_at(20, 0)));
+    // only a flap using records has no first window
+    flap_t plain = make(true, false);
+    CHECK(!flap_set_curfew_window(&plain, 0, "") && plain.cfg.fallback_lock_min != plain.cfg.fallback_unlock_min);
     // the flap keeps nothing of them when it has no record key
     f.st.records.key.valid = 0;
     f.cfg.extra[0].on = true;

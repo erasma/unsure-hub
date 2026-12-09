@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "listen.h"
+
 // Install the session keystream used to encrypt commands.
 void hub_set_key(const uint8_t hdr[2], const uint8_t k4_11[8], uint8_t chk12);
 // Queue "write reg 36" for the next flap check-in. False if no session key is set, or in
@@ -38,3 +40,17 @@ void hub_get_radio(hub_radio_t *out);
 // the flap with another hub.
 void hub_set_listening(bool on);
 bool hub_listening(void);
+
+// What the listening mode has heard: the radio addresses of the flap and of the hubs, newest
+// state. Returns how many entries were copied into out (at most max).
+int hub_heard(listen_peer_t *out, int max);
+// The hub whose frames the log shows while listening, and the flap's frames to it: false when
+// it shows them all. Set with NULL to show them all again. Forgotten when listening starts.
+bool hub_get_listen_filter(uint8_t out[8]);
+void hub_set_listen_filter(const uint8_t addr[8]);
+// The radio address of this hub, whose commands a flap answers: that of another hub takes its
+// flap over without pairing. Kept across restarts.
+void hub_get_address(uint8_t out[8]);
+void hub_set_address(const uint8_t addr[8]);
+// The one built from the MAC of the chip, which hub_set_address replaces.
+void hub_default_address(uint8_t out[8]);

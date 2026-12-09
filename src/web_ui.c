@@ -218,12 +218,49 @@ static void add_calibration(cJSON *o, const flap_t *f)
     }
 }
 
+// "12:34:..." with colons, in the order of the bytes on air.
+static void format_address(char out[24], const uint8_t a[8])
+{
+    for (int i = 0; i < 8; i++) snprintf(out + 3 * i, i < 7 ? 4 : 3, i < 7 ? "%02x:" : "%02x", a[i]);
+}
+
+// The radio address of this hub, and what listening has heard: the flap and every hub.
+static void add_listening(cJSON *o)
+{
+    char text[24];
+    uint8_t a[8], standard[8];
+    hub_get_address(a);
+    hub_default_address(standard);
+    format_address(text, a);
+    cJSON_AddStringToObject(o, "hub_address", text);
+    cJSON_AddBoolToObject(o, "hub_address_default", !memcmp(a, standard, 8));
+    if (hub_get_listen_filter(a)) {
+        format_address(text, a);
+        cJSON_AddStringToObject(o, "listen_filter", text);
+    } else {
+        cJSON_AddNullToObject(o, "listen_filter");
+    }
+    listen_peer_t peers[LISTEN_PEERS];
+    int n = hub_heard(peers, LISTEN_PEERS);
+    cJSON *list = cJSON_AddArrayToObject(o, "heard");
+    for (int i = 0; i < n; i++) {
+        cJSON *p = cJSON_CreateObject();
+        format_address(text, peers[i].addr);
+        cJSON_AddStringToObject(p, "address", text);
+        cJSON_AddStringToObject(p, "role", peers[i].role == LISTEN_ROLE_FLAP ? "flap" : peers[i].role == LISTEN_ROLE_HUB ? "hub" : "unknown");
+        cJSON_AddNumberToObject(p, "frames", peers[i].frames);
+        cJSON_AddNumberToObject(p, "last", (double)peers[i].last);
+        cJSON_AddItemToArray(list, p);
+    }
+}
+
 static cJSON *status_json(const bridge_status_t *s)
 {
     const flap_t *f = &s->flap;
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "firmware", esp_app_get_description()->version);
     cJSON_AddBoolToObject(o, "listening", hub_listening());
+    add_listening(o);
     // the heap is small: shown to keep an eye on it
     cJSON *heap = cJSON_AddObjectToObject(o, "heap");
     cJSON_AddNumberToObject(heap, "free", esp_get_free_heap_size());
@@ -437,8 +474,6 @@ static esp_err_t config_get(httpd_req_t *r)
     const hub_cfg_t *c = &g_cfg;
     char port[8];
     snprintf(port, sizeof port, "%u", c->mqtt_port);
-    char mac[17];
-    for (int i = 0; i < 8; i++) snprintf(mac + 2 * i, 3, "%02x", c->hub_mac[i]);
     const var_t vars[] = {
         { "W5S", c->wifi5_ssid },
         { "W5P_HINT", secret_hint(c->wifi5_pass[0]) },
@@ -450,7 +485,6 @@ static esp_err_t config_get(httpd_req_t *r)
         { "MQPRE", c->mqtt_prefix },
         { "MQDIS", c->disc_prefix },
         { "TOGGLE_CHECKED", c->toggle_on_in ? "checked" : "" },
-        { "MAC", mac },
         { "TZ", c->tz },
         { "NTP", c->ntp },
         { "OTA_HINT", secret_hint(c->ota_pass[0]) },
@@ -556,11 +590,7 @@ static const char *parse_config(const char *body, hub_cfg_t *n)
     GET_SECRET("ota", ota_pass);
 #undef GET
 #undef GET_SECRET
-    char mac[24] = "";    // blank = keep the stored address
-    form_get(body, "mac", mac, sizeof mac, &too_long);
-
     if (too_long) return "A value is too long.";
-    if (mac[0] && !parse_eui64(mac, n->hub_mac)) return "The hub radio address must be 16 hex digits.";
     long p = strtol(port, NULL, 10);
     if (p < 1 || p > 65535) return "The MQTT port must be between 1 and 65535.";
     n->mqtt_port = (uint16_t)p;
@@ -779,7 +809,9 @@ static esp_err_t command_post(httpd_req_t *r)
     } else if (form_get(body, "lock_at", value, sizeof value, &too_long)) {
         uint16_t lo, hi;
         form_get(body, "unlock_at", unlock_at, sizeof unlock_at, &too_long);
-        if (!flap_parse_hhmm(value, &lo) || !flap_parse_hhmm(unlock_at, &hi))
+        // no first window: both empty, for a flap using records (the hub refuses it for another)
+        if (!value[0] && !unlock_at[0]) lo = hi = 0;
+        else if (!flap_parse_hhmm(value, &lo) || !flap_parse_hhmm(unlock_at, &hi))
             return message(r, "400 Bad Request", "Invalid request", "Curfew times must be HH:MM.", 0);
         // the other windows come with the times, from the same table
         char spec[40];
@@ -815,17 +847,29 @@ static esp_err_t command_post(httpd_req_t *r)
 
 // ---- listening mode (station mode only) ----
 
-// Form field: action = "on" or "off".
+// Form fields: action = "on" or "off" (listening); filter = an address, or "all" to show every hub in
+// the log; use = an address to take as that of this hub, or "default" for the one of the chip.
 static esp_err_t listen_post(httpd_req_t *r)
 {
     if (!authorized(r) || !same_origin(r)) return ESP_OK;
-    char body[32], action[8] = "";
+    char body[96], action[8] = "", value[24] = "";
     bool too_long = false;
     if (!read_form(r, body, sizeof body)) return message(r, "400 Bad Request", "Invalid request", "Unexpected form.", 0);
-    form_get(body, "action", action, sizeof action, &too_long);
-    if (strcmp(action, "on") && strcmp(action, "off"))
-        return message(r, "400 Bad Request", "Invalid request", "Choose on or off.", 0);
-    hub_set_listening(!strcmp(action, "on"));
+    uint8_t a[8];
+    if (form_get(body, "filter", value, sizeof value, &too_long)) {
+        if (!strcmp(value, "all")) hub_set_listen_filter(NULL);
+        else if (!too_long && parse_eui64(value, a)) hub_set_listen_filter(a);
+        else return message(r, "400 Bad Request", "Invalid request", "Choose a hub of the list.", 0);
+    } else if (form_get(body, "use", value, sizeof value, &too_long)) {
+        if (!strcmp(value, "default")) hub_default_address(a);
+        else if (too_long || !parse_eui64(value, a)) return message(r, "400 Bad Request", "Invalid request", "The address must be 16 hex digits.", 0);
+        hub_set_address(a);
+    } else {
+        form_get(body, "action", action, sizeof action, &too_long);
+        if (strcmp(action, "on") && strcmp(action, "off"))
+            return message(r, "400 Bad Request", "Invalid request", "Choose on or off.", 0);
+        hub_set_listening(!strcmp(action, "on"));
+    }
     return back_to_status(r);
 }
 

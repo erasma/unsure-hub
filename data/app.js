@@ -87,6 +87,7 @@ let shownPets = '';
 // Rebuilt only on a change, so that a button is not replaced while being pressed.
 function showPets(s) {
     const list = document.getElementById('pets');
+    setText('pets-summary', s.pets.length ? `· ${s.pets.length} pet${s.pets.length === 1 ? '' : 's'}` : '');
     const content = JSON.stringify([s.pets, s.command_key]);
     if (content === shownPets || list.contains(document.activeElement)) return;
     shownPets = content;
@@ -95,51 +96,57 @@ function showPets(s) {
 }
 
 let shownTimes;    // the curfew times last put in their fields
-let shownMore;     // the other windows last put in their fields
 
-// The curfew and its times.
+// The curfew and its windows: the first one, and three more for a flap using records.
 function showCurfew(s, ready) {
     const {enabled, lock_at, unlock_at, flap} = s.curfew;
+    const windows = [{lock_at, unlock_at}, ...(s.curfew.more || [])];
+    // a window with the same time twice is never in: shown as empty
+    const shown = windows.map(w => w && w.lock_at !== w.unlock_at ? w : null);
     const form = document.getElementById('curfew-controls');
     // only on a change, so that times not yet saved are kept
-    if (shownTimes !== `${lock_at} ${unlock_at}`) {
-        shownTimes = `${lock_at} ${unlock_at}`;
-        form.elements.lock_at.value = lock_at;
-        form.elements.unlock_at.value = unlock_at;
+    if (shownTimes !== JSON.stringify(shown)) {
+        shownTimes = JSON.stringify(shown);
+        const names = [['lock_at', 'unlock_at'], ['w1l', 'w1u'], ['w2l', 'w2u'], ['w3l', 'w3u']];
+        shown.forEach((w, i) => {
+            form.elements[names[i][0]].value = w ? w.lock_at : '';
+            form.elements[names[i][1]].value = w ? w.unlock_at : '';
+        });
     }
     // the hub applies the windows of a flap using records, while the curfew is on: the table is
-    // then only shown in that mode, with the three windows after the first. Hidden, its fields are
-    // not sent.
+    // then only shown in that mode. Hidden, its fields are not sent. Another flap has one window,
+    // which it needs.
     const hideTable = !!s.command_key && !enabled;
     document.getElementById('curfew-times').hidden = hideTable;
     document.getElementById('curfew-save').hidden = hideTable;
     document.querySelectorAll('#curfew-table input').forEach(input => { input.disabled = hideTable; });
     document.querySelectorAll('#curfew-table tr.more').forEach(row => { row.hidden = !s.command_key; });
-    const windows = s.curfew.more || [];
-    if (shownMore !== JSON.stringify(windows)) {
-        shownMore = JSON.stringify(windows);
-        windows.forEach((w, i) => {
-            form.elements[`w${i + 1}l`].value = w ? w.lock_at : '';
-            form.elements[`w${i + 1}u`].value = w ? w.unlock_at : '';
-        });
-    }
+    form.elements.lock_at.required = form.elements.unlock_at.required = !s.command_key;
+    form.querySelector('tr .clear').hidden = !s.command_key;
     const button = document.getElementById('curfew-button');
     button.disabled = !ready && !enabled;
     button.value = enabled ? 'off' : 'on';
     button.textContent = enabled ? 'Disable curfew and unlock' : 'Enable curfew';
     button.classList.toggle('active', enabled);
     setText('curfew-state', enabled ? 'on' : 'off');
+    const used = shown.filter(Boolean).length;
+    setText('curfew-summary', s.command_key
+        ? `· ${enabled ? 'on' : 'off'}, ${used} window${used === 1 ? '' : 's'}`
+        : `· ${enabled ? 'on' : 'off'}`);
     // a flap using records is kept in by the hub; another one keeps its own curfew
-    const extra = windows.filter(Boolean).length;
     setText('curfew-note', s.command_key
         ? (enabled
-            ? `The hub keeps the flap in during these windows${
-                extra ? ` (${extra + 1} in use)` : ''} and unlocks it otherwise.`
-            : `Enable the curfew to see and set its windows (now ${lock_at} to ${unlock_at}): the hub then keeps the flap in during them and unlocks it otherwise.`)
+            ? 'The hub keeps the flap in during these windows and unlocks it otherwise. An empty window is not used.'
+            : `Enable the curfew to see and set its windows (${used} in use): the hub then keeps the flap in during them and unlocks it otherwise.`)
         : `The flap keeps its own curfew: saving writes these times into it${
             flap ? ` (it has ${flap.lock_at} to ${flap.unlock_at})` : ''}.`);
     document.getElementById('curfew-note').hidden = false;
 }
+
+document.getElementById('curfew-table').addEventListener('click', event => {
+    if (!event.target.classList.contains('clear')) return;
+    event.target.closest('tr').querySelectorAll('input').forEach(input => { input.value = ''; });
+});
 
 let shownLock;    // the mode of the flap last put in the lock list
 
@@ -177,6 +184,7 @@ function showControls(s) {
     document.getElementById('chips-button').disabled = !s.command_key?.ready || reading;
     setText('chips-state', reading ? 'reading, a few minutes' : s.chip_reading ?? 'read when the flap connects');
     document.getElementById('time-controls').hidden = !s.command_key;
+    document.getElementById('clock-title').hidden = !s.command_key;
     document.getElementById('time-button').disabled = !s.command_key?.ready;
     document.getElementById('time-offset').disabled = !s.command_key?.ready;
     setText('time-state', s.time_set ?? 'sends what the other hub sends: UTC, no time zone');
@@ -270,20 +278,71 @@ function showPassages(s) {
 let listening = false;
 let soon;    // the next refresh while a command is on its way
 
-function showListening(on) {
+// One button posting a single field to /listen.
+function listenButton(name, value, label, title) {
+    return element('form', {method: 'POST', action: '/listen'},
+        element('input', {type: 'hidden', name, value}),
+        element('button', {type: 'submit', className: 'btn btn-light btn-small', title}, label));
+}
+
+let shownHeard = '';
+
+// The radio address of this hub, and the addresses heard while listening.
+function showHeard(s) {
+    setText('hub-address', s.hub_address);
+    setText('hub-address-note', s.hub_address_default ? '(built from the MAC of this chip)' : '(taken from another hub)');
+    const reset = document.getElementById('hub-address-reset');
+    reset.replaceChildren(...(s.hub_address_default ? [] : [listenButton('use', 'default', 'Build it again',
+        'Back to the address built from the MAC of this chip')]));
+    const content = JSON.stringify([s.heard, s.listen_filter, s.hub_address]);
+    const list = document.getElementById('heard');
+    if (content === shownHeard || list.contains(document.activeElement)) return;
+    shownHeard = content;
+    document.getElementById('listen-filter').hidden = !s.heard.some(p => p.role === 'hub');
+    const filter = document.getElementById('listen-filter-list');
+    filter.replaceChildren(element('option', {value: 'all', selected: !s.listen_filter}, 'all the hubs'),
+        ...s.heard.filter(p => p.role === 'hub').map(p =>
+            element('option', {value: p.address, selected: p.address === s.listen_filter}, p.address)));
+    if (!s.heard.length) {
+        list.textContent = s.listening ? 'Nothing heard yet' : 'Start listening to see the addresses heard';
+        return;
+    }
+    const title = text => element('th', {}, text);
+    const rows = s.heard.map(p => {
+        const mine = p.address === s.hub_address;
+        const actions = element('td', {});
+        if (p.role === 'hub') {
+            actions.append(listenButton('filter', p.address, 'Filter', 'Show only the frames of this hub'));
+            if (!mine) actions.append(listenButton('use', p.address, 'Use this address',
+                'Take this address, to take its flap over without pairing it'));
+        }
+        const row = element('tr', {}, element('td', {}, element('code', {}, p.address)),
+            element('td', {}, mine ? `${p.role} (this hub)` : p.role), element('td', {}, String(p.frames)),
+            element('td', {}, new Date(p.last * 1000).toLocaleTimeString()), actions);
+        return row;
+    });
+    list.replaceChildren(element('table', {className: 'pets', id: 'heard-table'},
+        element('thead', {}, element('tr', {}, title('Address'), title('Seen as'), title('Frames'), title('Last'), title(''))),
+        element('tbody', {}, ...rows)));
+}
+
+function showListening(s) {
+    const on = s.listening;
     const button = document.getElementById('listen-button');
     setText('listen-state', on ? 'listening, nothing is sent to the flap' : 'off, this hub answers the flap');
+    setText('debug-summary', on ? '· listening' : '');
     button.value = on ? 'off' : 'on';
     button.textContent = on ? 'Stop listening' : 'Start listening';
     button.disabled = false;
     // the log is the point of this mode: open it once, when the mode is first seen
     if (on && !listening) document.getElementById('debug').open = true;
     listening = on;
+    showHeard(s);
 }
 
 function showStatus(s) {
     setConnection(s.mqtt === 'connected', MQTT_TEXT[s.mqtt]);
-    showListening(s.listening);
+    showListening(s);
     setText('firmware', s.firmware);
     setText('time', s.time ?? 'waiting for NTP');
     setText('session', sessionText(s.session, s.command_key));
@@ -428,6 +487,12 @@ document.getElementById('lock-controls').addEventListener('submit', event => {
     }
 });
 document.getElementById('clear-log').addEventListener('click', clearLog);
+// Taking the address of a hub, or going back to the own one: that hub must stay unplugged
+document.addEventListener('submit', event => {
+    if (event.target.elements.use && !confirm('The flap will answer to this address: is the other hub unplugged?')) {
+        event.preventDefault();
+    }
+});
 document.getElementById('listen').addEventListener('submit', event => {
     if (listening && !confirm('Is the other hub unplugged? This one will answer the flap again.')) {
         event.preventDefault();

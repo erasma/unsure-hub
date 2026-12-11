@@ -80,6 +80,8 @@ static portMUX_TYPE heard_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t listen_filter[8];     // the hub the log follows, while has_filter
 static volatile bool has_filter;
 static capture_t capture;            // guarded by heard_mux, like the rest of listening mode
+static uint8_t capture_session[2];   // session of the last report heard, while listening
+static bool capture_session_valid;   // guarded by heard_mux
 
 static volatile bool dev_online;
 static volatile int64_t last_beacon_us;
@@ -258,7 +260,9 @@ void hub_set_listening(bool on)
         taskENTER_CRITICAL(&heard_mux);
         memset(&heard, 0, sizeof heard);
         has_filter = false;
-        capture_clear(&capture);
+        // armed from the start: a lost session (listen_frame) rearms it again on its own
+        capture_arm(&capture);
+        capture_session_valid = false;
         taskEXIT_CRITICAL(&heard_mux);
     }
     listening = on;         // first: nothing may be sent from now on
@@ -631,10 +635,25 @@ static void listen_frame(const rxf_t *r)
     if (f.new_hub && shown) hub_log("listen-hub ", f.src, 8);
     if (shown) hub_log(f.tag, f.payload, (int)f.len);
     taskENTER_CRITICAL(&heard_mux);
+    // the flap's own reports carry the session unmodified: losing it (a new one, or the first
+    // seen since listening started) means whatever the capture already holds is of a session
+    // now gone, so it is armed again right away instead of waiting for the next manual arm
+    if (f.report && f.len >= 4 &&
+        (!capture_session_valid || f.payload[2] != capture_session[0] || f.payload[3] != capture_session[1])) {
+        capture_session_valid = true;
+        capture_session[0] = f.payload[2];
+        capture_session[1] = f.payload[3];
+        capture_arm(&capture);
+    }
     capture_add(&capture, f.tag, f.payload, f.len, (int64_t)time(NULL));
     taskEXIT_CRITICAL(&heard_mux);
     // its commands teach how to send them: see record.h
-    if (!strcmp(f.tag, "txcmd ")) bridge_on_hub_frame(f.payload, (int)f.len);
+    if (!strcmp(f.tag, "txcmd ")) {
+        bridge_on_hub_frame(f.payload, (int)f.len);
+        // a command just heard may be the acknowledgement completing a capture: try at once
+        // rather than waiting for a manual Solve
+        bridge_solve_further();
+    }
     if (f.report) {
         check_session(f.payload, (int)f.len);
         bridge_on_frame(f.payload, (int)f.len);

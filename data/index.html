@@ -127,10 +127,10 @@
                 <span class="muted">The frames of that hub, and those of the flap to it.</span>
             </form>
             <div class="section-title"><h3>Capture a command</h3></div>
-            <p class="muted">Freezes a command of the other hub, the report of the flap answering it, and its
-                acknowledgement, so a setting that reaches further than the command key (a curfew, say) is not lost
-                in the noise of the check-in cycle before it can be read back here. Arm it, then make the other hub
-                send the command.</p>
+            <p class="muted">Freezes a command reaching further than the command key (a curfew, say), the report of
+                the flap answering it, and its acknowledgement, so it is not lost in the noise of the check-in cycle
+                before it can be read back here. Arm it, then send such a command: from the other hub while
+                listening, or from this one with the button below (a flap using records only).</p>
             <form method="POST" action="/listen" class="controls" id="capture-controls">
                 <span><strong>State :</strong> <span id="capture-state">-</span></span>
                 <button type="submit" class="btn btn-light btn-small" name="capture" value="arm"
@@ -139,6 +139,13 @@
                         id="capture-clear-button" disabled>Clear</button>
                 <button type="submit" class="btn btn-light btn-small" name="capture" value="solve"
                         id="capture-solve-button" disabled>Solve</button>
+            </form>
+            <form method="POST" action="/command" class="controls" id="curfew-clear-controls" hidden>
+                <button type="submit" class="btn btn-light btn-small" name="curfew_memory" value="clear"
+                        id="curfew-clear-button" disabled>Write a test curfew</button>
+                <span class="muted">Only to solve the key from its echo: the command key does not reach the
+                    entries, so what the flap ends up storing is not under control, and it may refuse the
+                    command instead. Overwrites the current curfew either way.</span>
             </form>
             <p class="muted" id="capture-solved" hidden></p>
             <div id="capture-frames" class="table-scroll"></div>

@@ -352,6 +352,16 @@ static void hub_log(const char *ev, const uint8_t *p, int n)
     debug_log_add(ev, hex);
 }
 
+// Feeds a capture armed on the listening page (capture.h) from this hub's own commands too, not
+// only from one heard while listening: a command of ours reaching further than the command key
+// (a curfew, say) needs the same three frames captured whole to solve its deep key.
+static void capture_note(const char *tag, const uint8_t *b, size_t n)
+{
+    taskENTER_CRITICAL(&heard_mux);
+    capture_add(&capture, tag, b, n, (int64_t)time(NULL));
+    taskEXIT_CRITICAL(&heard_mux);
+}
+
 void hub_log_str(const char *ev, const char *t)
 {
     debug_log_add(ev, t);
@@ -550,6 +560,7 @@ static void hub_handle(const rxf_t *r)
             hub_tx(1, true, src, txpkt, txlen);
             hub_log("online ", p, n);
             hub_log("txcmd ", txpkt, txlen);
+            capture_note("txcmd ", txpkt, (size_t)txlen);
             if (!background) bridge_on_tx(false);
         } else if (txlen > 0) {
             // Tell flap to stay awake (0x09), wait inside its ~200 ms RX window, then transmit
@@ -559,6 +570,7 @@ static void hub_handle(const rxf_t *r)
             txpkt[1] = hub_txseq++;
             hub_tx(1, true, src, txpkt, txlen);
             hub_log("txcmd ", txpkt, txlen);
+            capture_note("txcmd ", txpkt, (size_t)txlen);
             bridge_on_tx(false);
         } else {
             reply_checkin(src, (p[2] & 1) ? 0x09 : 0x0a);
@@ -574,6 +586,7 @@ static void hub_handle(const rxf_t *r)
         out[3] = 0;
         hub_tx(1, false, src, out, 4);
         hub_log("data ", p, n);
+        capture_note("data ", p, (size_t)n);
         check_session(p, n);
         bridge_on_frame(p, n);
     } else if (p[0] == 0x02 && n > 2) { // Flap MiWi ACK

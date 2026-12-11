@@ -14,7 +14,7 @@ static uint8_t key(int i) { return (uint8_t)(0x37 + i * 13); }
 
 static struct {
     int records, backgrounds;
-    uint8_t record[REC_SETTING_LEN], background[REC_SETTING_LEN];
+    uint8_t record[REC_CURFEW_LEN], background[REC_CURFEW_LEN];
     bool record_busy;
     int publishes, pet_publishes, events, passages, keys, locks, failures, writes, revoked;
     int last_lock, last_reg, last_val;
@@ -67,7 +67,7 @@ static bool on_record(void *ctx, const uint8_t *frame, size_t n, bool background
         memcpy(spy.background, frame, n);
         return true;
     }
-    CHECK(n == REC_SETTING_LEN || n == REC_TIME_LEN);
+    CHECK(n == REC_SETTING_LEN || n == REC_TIME_LEN || n == REC_CURFEW_LEN);
     spy.records++;
     memcpy(spy.record, frame, n);
     return true;
@@ -1962,6 +1962,45 @@ static void test_state_request(void)
     CHECK(!f.probe.pending);
 }
 
+// Clearing the curfew a flap using records keeps itself: only to get an echo a capture can
+// solve the deep key from (see test_record.c, rec_build_curfew_clear).
+static void test_curfew_memory_cleared(void)
+{
+    flap_t f = make_records(true);
+    f.utc = UTC;
+    spy.records = spy.backgrounds = 0;
+    flap_clear_curfew_memory(&f, 0);
+    CHECK(spy.records == 1 && f.curfew_clear.pending && f.curfew_clear.number == 101 &&
+          f.st.records.key.number == 101);
+    // type REC_CURFEW, 00 and the 44 bytes of data are at offset 14 of the plain command
+    uint8_t plain[REC_CURFEW_LEN];
+    for (int i = 4; i < REC_CURFEW_LEN; i++) {
+        plain[i] = spy.record[i] ^ (i < REC_KEY_LEN ? f.st.records.key.k[i] : 0);
+    }
+    CHECK(plain[6] == REC_CURFEW && !plain[7]);
+    // a second one waits for the first
+    flap_clear_curfew_memory(&f, 0);
+    CHECK(spy.records == 1);
+
+    // the flap's echo (its own record, not wrapped in an acknowledgement) is acked in turn
+    uint8_t p[60] = { 0 };
+    p[6] = 52;
+    p[7] = REC_CURFEW;
+    p[9] = 0x66;
+    feed_report(&f, p, sizeof p, 5000);
+    CHECK(!f.curfew_clear.pending && spy.records == 1 && spy.backgrounds == 1);
+    CHECK(spy.background[0] == 0x01 && spy.background[2] == (HDR[0] ^ 0x07) && spy.background[3] == HDR[1]);
+    uint8_t ack_plain[REC_ACK_LEN];
+    for (int i = 4; i < REC_ACK_LEN; i++) ack_plain[i] = spy.background[i] ^ f.st.records.key.k[i];
+    CHECK(!ack_plain[6] && ack_plain[8] == 0x66 && ack_plain[14] == REC_CURFEW);
+
+    // it ends after a timeout if the flap never answers
+    flap_clear_curfew_memory(&f, 6000);
+    CHECK(f.curfew_clear.pending);
+    flap_tick(&f, utc_at(UTC + 20), 6000 + FLAP_CMD_TIMEOUT_MS);
+    CHECK(!f.curfew_clear.pending);
+}
+
 static void test_set_time_failures(void)
 {
     flap_t f = make_records(true);
@@ -2445,6 +2484,7 @@ int main(void)
     test_16b_battery_updates_lock();
     test_curfew_schedule_and_telemetry();
     test_state_request();
+    test_curfew_memory_cleared();
     test_records_curfew_other_windows();
     test_command_status_failures();
     test_curfew_written_into_the_flap();

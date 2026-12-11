@@ -1260,6 +1260,61 @@ static bool hear_time_ack(flap_t *f, const uint8_t *b, size_t n)
     return true;
 }
 
+void flap_refuse_curfew_clear(flap_t *f, const char *reason)
+{
+    flog(f, "CURFEW: not cleared, %s", reason);
+}
+
+void flap_clear_curfew_memory(flap_t *f, int64_t now_ms)
+{
+    rec_key_t *key = &f->st.records.key;
+    const char *why = NULL;
+    if (!flap_command_key_ready(f)) why = NO_KEY;
+    else if (!f->utc) why = "the clock is not synchronised";
+    else if (f->pending_target >= 0 || f->pending_pet || f->time_set.pending || f->list.step ||
+             f->probe.pending || f->curfew_clear.pending) {
+        why = "another command is waiting";
+    }
+    if (why) {
+        flap_refuse_curfew_clear(f, why);
+        return;
+    }
+    uint16_t number = (uint16_t)(key->number + 1);
+    uint8_t frame[REC_CURFEW_LEN];
+    rec_build_curfew_clear(key, number, f->utc, frame);
+    if (!f->ops.send_record || !f->ops.send_record(f->ops.ctx, frame, sizeof frame, false)) {
+        flap_refuse_curfew_clear(f, "another command is waiting");
+        return;
+    }
+    list_interrupt(f, now_ms);
+    key->number = number;
+    f->dirty = true;
+    f->curfew_clear.pending = true;
+    f->curfew_clear.number = number;
+    f->curfew_clear.deadline_ms = now_ms + FLAP_CMD_TIMEOUT_MS;
+    flog(f, "CURFEW: clearing command %u sent", (unsigned)number);
+}
+
+// The flap's direct echo of the curfew-clearing command: a record of its own, not wrapped in an
+// acknowledgement, since the flap always has some curfew to echo back whatever it writes. True
+// if this was it, after acknowledging its record so the flap moves on.
+static bool hear_curfew_clear(flap_t *f, const uint8_t *b, size_t n)
+{
+    rec_key_t *key = &f->st.records.key;
+    if (!f->curfew_clear.pending || rec_report_type(key, b, n) != REC_CURFEW) return false;
+    uint8_t p[REC_KEY_LEN];
+    rec_plain(key, b, n, p);
+    f->curfew_clear.pending = false;
+    flog(f, "CURFEW: cleared, the flap echoed it");
+    if (f->utc) {
+        uint16_t record = (uint16_t)(p[10] << 8 | p[9]);
+        uint8_t frame[REC_ACK_LEN];
+        rec_build_ack_of(key, record, f->utc, REC_CURFEW, frame);
+        if (f->ops.send_record) f->ops.send_record(f->ops.ctx, frame, sizeof frame, true);
+    }
+    return true;
+}
+
 // Sends a lock mode to a flap using records. Returns why it cannot, or NULL.
 static const char *send_lock_setting(flap_t *f, int mode, int64_t now_ms)
 {
@@ -1834,6 +1889,10 @@ void flap_tick(flap_t *f, flap_time_t t, int64_t now_ms)
         snprintf(f->time_set.status, sizeof f->time_set.status, "failed: no answer from the flap");
         flog(f, "TIME: %s", f->time_set.status);
     }
+    if (f->curfew_clear.pending && now_ms >= f->curfew_clear.deadline_ms) {
+        f->curfew_clear.pending = false;
+        flog(f, "CURFEW: not cleared, no answer from the flap");
+    }
     schedule_tick(f, now_ms);
     clock_tick(f, t, now_ms);
     curfew_tick(f, t, now_ms);
@@ -2377,6 +2436,7 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
         }
     }
     if (hear_time_ack(f, b, n)) return;
+    if (hear_curfew_clear(f, b, n)) return;
     if (hear_bare_ack(f, b, n)) return;
     if (hear_report(f, b, n, t)) return;    // a setting, not passages
     if (hear_battery(f, b, n, t, now_ms)) return;

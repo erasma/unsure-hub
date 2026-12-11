@@ -797,10 +797,11 @@ static esp_err_t location_post(httpd_req_t *r)
 
 // ---- commands to the flap (station mode only) ----
 
-// Form fields: lock = a lock mode; chips = "read"; time = "set"; remove = a slot, to remove the
-// chip of its pet from the flap; pet = a slot, with access = an access
-// name chosen in its list; or the curfew form: its times lock_at and unlock_at, with
-// curfew = "on" or "off" when that button was pressed.
+// Form fields: lock = a lock mode; chips = "read"; curfew_memory = "clear", to overwrite the
+// curfew a flap using records keeps itself (for the Solve button of the listening page); time =
+// "set"; remove = a slot, to remove the chip of its pet from the flap; pet = a slot, with
+// access = an access name chosen in its list; or the curfew form: its times lock_at and
+// unlock_at, with curfew = "on" or "off" when that button was pressed.
 // The other curfew windows of the form, w1l, w1u, w2l, w2u, w3l and w3u (both empty = not used),
 // as the text of flap_set_curfew_extra. False if the form has none, or they are not times.
 static bool windows_of_form(const char *body, char *spec, size_t size, bool *too_long, bool *valid)
@@ -837,6 +838,8 @@ static esp_err_t command_post(httpd_req_t *r)
         if ((ok = mode >= 0)) bridge_set_lock(mode);
     } else if (form_get(body, "chips", value, sizeof value, &too_long)) {
         if ((ok = !strcmp(value, "read"))) bridge_read_chips();
+    } else if (form_get(body, "curfew_memory", value, sizeof value, &too_long)) {
+        if ((ok = !strcmp(value, "clear"))) bridge_clear_curfew_memory();
     } else if (form_get(body, "time", value, sizeof value, &too_long)) {
         char offset_text[8] = "";
         form_get(body, "offset", offset_text, sizeof offset_text, &too_long);

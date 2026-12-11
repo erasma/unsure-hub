@@ -299,6 +299,13 @@ typedef struct {
         uint16_t number, acked; // the request, the last record of the flap acknowledged
         int64_t deadline_ms;
     } probe;
+    struct {                    // clearing the curfew a flap using records keeps itself: only to
+        // get an echo long enough for a capture to solve the deep key (rec_solve_further);
+        // nothing of its own is kept, see the log
+        bool pending;           // the command `number` is in flight
+        uint16_t number;
+        int64_t deadline_ms;
+    } curfew_clear;
     struct {                    // the time a flap using records writes in its reports
         int64_t flap_utc;       // 0 until one was read
         int64_t heard_utc;      // the time of the hub when it heard that report
@@ -344,6 +351,13 @@ void flap_set_time(flap_t *f, int64_t now_ms, int offset_min);
 // Asks the flap for the state of that type and logs, for a minute, what it sends back as far as
 // the key reads it, acknowledging its record. Nothing is stored or changed.
 void flap_request_state(flap_t *f, uint8_t type, int64_t now_ms);
+// Sends a curfew-shaped command to the flap and acknowledges its echo, only to get past byte 24
+// of the command key with rec_solve_further (see hub_capture, rec_build_curfew_clear): what the
+// flap ends up storing is not under control, and it may refuse the command instead. Overwrites
+// the current curfew of the flap either way. Logged, nothing kept here.
+void flap_clear_curfew_memory(flap_t *f, int64_t now_ms);
+// Reports such a command that cannot be sent at all.
+void flap_refuse_curfew_clear(flap_t *f, const char *reason);
 // Reports such a command that cannot be sent at all.
 void flap_refuse_time(flap_t *f, const char *reason);
 // Reports such a reading that cannot be started at all.

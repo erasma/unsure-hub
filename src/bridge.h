@@ -52,6 +52,9 @@ void bridge_remove_chip(int slot);
 void bridge_set_time(int offset_min);
 // Asks the flap for the state of a type (flap_request_state), for a test.
 void bridge_request_state(int type);
+// Clears the curfew a flap using records keeps itself (flap_clear_curfew_memory): only to get
+// an echo a capture can solve the deep key from. Overwrites the current curfew of the flap.
+void bridge_clear_curfew_memory(void);
 // Reads the chips of the memory of the flap now (flap_read_chips).
 void bridge_read_chips(void);
 // Tries to solve the key of a command reaching further than a setting, from the frames frozen

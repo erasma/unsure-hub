@@ -188,6 +188,8 @@ function showControls(s) {
     document.getElementById('time-button').disabled = !s.command_key?.ready;
     document.getElementById('time-offset').disabled = !s.command_key?.ready;
     setText('time-state', s.time_set ?? 'sends what the other hub sends: UTC, no time zone');
+    document.getElementById('curfew-clear-controls').hidden = !s.command_key;
+    document.getElementById('curfew-clear-button').disabled = !s.command_key?.ready;
     const clock = s.record_clock;
     document.getElementById('clock-state').hidden = !clock;
     if (clock) {

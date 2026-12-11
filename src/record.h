@@ -22,6 +22,7 @@
 #define REC_TIME         0x07    // command, data 00 00 00 00 03: what the hub sends after a change
 #define REC_REGISTER     0x09    // command, data 0b f4 01 00 00 seen; the flap echoes it
 #define REC_CURFEW       0x12    // command and echo, 4 entries of start, end, state
+#define REC_CURFEW_LEN   59      // the command above: header, 8 unread bytes, 4 entries of 9
 #define REC_LEARNT       0x16    // sent by the flap when a pet is added with its button
 #define REC_TIME_LEN     20      // the command above
 #define REC_TARGET_LEN   7       // chip number and chip type, or the flap itself
@@ -177,6 +178,15 @@ bool rec_read_battery(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t
 // curfew: a record of type REC_TIME whose data are 00 00 00 00 03. The meaning of the last byte
 // is not known, and the time of the record is that of the hub, in UTC.
 void rec_build_time(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t out[REC_TIME_LEN]);
+
+// A command the shape of a curfew write, to get an answer long enough for a capture
+// (hub_capture) to solve the command key past byte 24 with rec_solve_further. Bytes 25..57 (the
+// entries) are sent unencrypted, since the command key does not reach them: the flap decodes
+// them with its own real keystream, so whatever it ends up storing there is not under control
+// and not the four disabled windows chosen here -- this does not reliably clear the curfew, and
+// the flap may instead reject the command outright if it checks the checksum, which is only
+// correct for the keystream known here. Overwrites the current curfew of the flap either way.
+void rec_build_curfew_clear(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t out[REC_CURFEW_LEN]);
 
 // The time as the flap writes it: little endian year-2000:6, month:4, day:5, hour:5,
 // minute:6, second:6, in UTC.

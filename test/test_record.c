@@ -374,6 +374,24 @@ static void test_other_types_and_time_command(void)
     CHECK(rec_read_ack_of(&key, answer, sizeof answer, 0x0c0d, REC_TIME));
     CHECK(!rec_read_ack_of(&key, answer, sizeof answer, 0x0c0d, 0x11) && !rec_read_ack(&key, answer, sizeof answer, 0x0c0d));
     CHECK(!rec_read_ack_of(&key, answer, sizeof answer, 0x0c0e, REC_TIME));
+
+    // clearing the curfew the flap keeps itself: a type 12 record, 4 disabled windows
+    uint8_t cbuilt[REC_CURFEW_LEN], cplain[REC_CURFEW_LEN];
+    rec_build_curfew_clear(&key, 0x0c10, UTC + 20, cbuilt);
+    CHECK(cbuilt[0] == 1 && cbuilt[1] == 0 && cbuilt[2] == (HDR[0] ^ 0x07) && cbuilt[3] == HDR[1]);
+    for (int i = 4; i < REC_CURFEW_LEN; i++) cplain[i] = cbuilt[i] ^ (i < REC_KEY_LEN ? stream(i) : 0);
+    uint8_t cwhen[4];
+    check = 0xb9;
+    rec_pack_time(UTC + 20, cwhen);
+    CHECK(cplain[4] == REC_CURFEW_LEN - 2 && cplain[6] == REC_CURFEW && cplain[7] == 0);
+    CHECK(cplain[8] == 0x10 && cplain[9] == 0x0c && !memcmp(cplain + 10, cwhen, 4));
+    static const uint8_t UNUSED[9] = { 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x42, 0x00, 0x06 };
+    for (int i = 0; i < 8; i++) CHECK(cplain[14 + i] == 0);         // the 8 bytes not understood
+    for (int i = 0; i < 4; i++) CHECK(!memcmp(cplain + 22 + i * 9, UNUSED, 9));
+    for (int i = 4; i < REC_CURFEW_LEN; i++) {
+        if (i != 5) check ^= cplain[i];
+    }
+    CHECK(check == 0);
 }
 
 static void test_first_record_told_from_a_setting_command(void)

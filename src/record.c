@@ -363,6 +363,37 @@ void rec_build_time(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t 
     build(key, REC_TIME, number, utc, data, sizeof data, out);
 }
 
+void rec_build_curfew_clear(const rec_key_t *key, uint16_t number, int64_t utc, uint8_t out[REC_CURFEW_LEN])
+{
+    // build() cannot be reused: it keeps its plain bytes and reads the keystream in a
+    // REC_SETTING_LEN (25) array, and the command key itself (key->k) only goes that far. Bytes
+    // 25..57 are chosen here but sent unencrypted (no keystream of this session reaches them):
+    // the flap decodes them with its own real keystream, so what it ends up storing is that XOR,
+    // not literally these bytes -- not a reliable "clear" of the curfew, only something of the
+    // right shape for rec_solve_further to read the keystream back out of, from the report and
+    // the acknowledgement this command gets.
+    uint8_t p[REC_CURFEW_LEN] = { 0 };
+    static const uint8_t UNUSED[9] = { 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x42, 0x00, 0x06 };
+    p[4] = REC_CURFEW_LEN - 2;
+    p[6] = REC_CURFEW;
+    p[8] = (uint8_t)number;
+    p[9] = (uint8_t)(number >> 8);
+    rec_pack_time(utc, p + 10);
+    // p[14..21]: the 8 bytes not understood, left zero; then the 4 entries, 9 bytes each
+    for (int i = 0; i < 4; i++) memcpy(p + 22 + i * sizeof UNUSED, UNUSED, sizeof UNUSED);
+    uint8_t x = CHECK;
+    for (size_t i = 4; i < REC_CURFEW_LEN - 1; i++) {
+        if (i != 5) x ^= p[i];
+    }
+    p[REC_CURFEW_LEN - 1] = x;
+    out[0] = 0x01;
+    out[1] = 0;
+    out[2] = key->hdr[0] ^ 0x07;
+    out[3] = key->hdr[1];
+    for (size_t i = 4; i < REC_CURFEW_LEN; i++) out[i] = p[i] ^ (i < REC_KEY_LEN ? key->k[i] : 0);
+    out[5] = key->raw5;
+}
+
 void rec_build_ack_of(const rec_key_t *key, uint16_t record, int64_t utc, uint8_t type, uint8_t out[REC_ACK_LEN])
 {
     const uint8_t data[3] = { type, 0, 0 };

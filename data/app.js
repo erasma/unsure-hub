@@ -168,8 +168,8 @@ function showLock(s, ready) {
 // The session of the flap, and the state of its register key where one is expected.
 function sessionText(session, records) {
     if (!session) return 'waiting for the flap';
-    if (session.verified) return `${session.id} - key verified`;
-    return records ? session.id : `${session.id} - key not verified yet`;
+    const state = session.verified ? 'key verified' : records ? '' : 'key not verified yet';
+    return [`${session.id}${state ? ' - ' + state : ''}`, `key ${session.key}`].join(', ');
 }
 
 // A flap using records only takes commands while the key of its session is known.
@@ -326,6 +326,41 @@ function showHeard(s) {
         element('tbody', {}, ...rows)));
 }
 
+let shownCapture = '';
+
+// A command of a hub, the report of the flap answering it, or its acknowledgement, frozen by
+// an armed capture.
+function showCapture(s) {
+    const c = s.capture;
+    const armButton = document.getElementById('capture-arm-button');
+    const clearButton = document.getElementById('capture-clear-button');
+    const solveButton = document.getElementById('capture-solve-button');
+    armButton.disabled = !s.listening || c.armed;
+    clearButton.disabled = !c.frames.length && !c.armed;
+    // solving does not need the capture to be done: once a command, its report and its
+    // acknowledgement are among the frames, it works whether or not more keep arriving
+    solveButton.disabled = c.frames.length < 3;
+    setText('capture-state', !s.listening ? 'off, start listening first'
+        : c.armed ? `armed, ${c.frames.length} kept (3 needed to solve)` : c.frames.length ? 'done' : 'off');
+    const solved = document.getElementById('capture-solved');
+    solved.hidden = !c.solved;
+    solved.textContent = c.solved ?? '';
+    const content = JSON.stringify(c);
+    const list = document.getElementById('capture-frames');
+    if (content === shownCapture || list.contains(document.activeElement)) return;
+    shownCapture = content;
+    if (!c.frames.length) {
+        list.textContent = c.armed ? 'Waiting for a command, its report and its acknowledgement…' : '';
+        return;
+    }
+    const title = text => element('th', {}, text);
+    const rows = c.frames.map(f => element('tr', {},
+        element('td', {}, f.tag), element('td', {}, String(f.len)), element('td', {}, element('code', {}, f.hex))));
+    list.replaceChildren(element('table', {className: 'pets'},
+        element('thead', {}, element('tr', {}, title('Frame'), title('Bytes'), title('Hex'))),
+        element('tbody', {}, ...rows)));
+}
+
 function showListening(s) {
     const on = s.listening;
     const button = document.getElementById('listen-button');
@@ -338,6 +373,7 @@ function showListening(s) {
     if (on && !listening) document.getElementById('debug').open = true;
     listening = on;
     showHeard(s);
+    showCapture(s);
 }
 
 function showStatus(s) {

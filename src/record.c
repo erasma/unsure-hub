@@ -216,6 +216,69 @@ bool rec_hear_command(rec_learn_t *l, const uint8_t *b, size_t n, int64_t utc, r
     return false;
 }
 
+bool rec_solve_further(const uint8_t *s, size_t sn, int64_t s_at, const uint8_t *r, size_t rn, int64_t r_at,
+                       const uint8_t *a, size_t an, int64_t a_at, rec_deep_key_t *key, uint8_t *type)
+{
+    // the report repeats the whole command one byte further (same rule as a plain setting), and
+    // may run on with other records besides: only a minimum length is asked of it. A shorter
+    // command would leave nothing past the acknowledgement to propagate, and REC_DEEP_KEY_LEN
+    // bounds the array below
+    if (sn < 18 || rn < sn + 1 || sn > REC_DEEP_KEY_LEN || an != REC_ACK_LEN ||
+        s[0] != 0x01 || r[0] != 0x01 || a[0] != 0x01 || !same_session(s, r) || s[2] != a[2] || s[3] != a[3]) {
+        return false;
+    }
+    if (r_at < s_at || r_at - s_at > STEP_MAX || a_at < r_at || a_at - r_at > STEP_MAX) return false;
+    uint8_t k[REC_DEEP_KEY_LEN] = { 0 };
+    k[4] = s[4] ^ (uint8_t)(sn - 2);
+    if ((a[4] ^ k[4]) != REC_ACK_LEN - 2) return false;
+    // an acknowledgement: type 0, a zero, number and time, the acknowledged type, two zeros
+    k[6] = a[6] ^ TYPE_ACK;
+    k[7] = a[7];
+    k[15] = a[15];
+    k[16] = a[16];
+    if (s[7] != k[7]) return false;
+    uint8_t cmd_type = s[6] ^ k[6];
+    // the report starts with the record of the command, one byte further: its own length (the
+    // record length a plain setting's RECORD_LEN generalises to) and the same type
+    if ((uint8_t)(r[6] ^ k[6]) != (uint8_t)(sn - 7) || (r[7] ^ k[7]) != cmd_type) return false;
+    k[8] = r[8];
+    uint8_t date[4];
+    rec_pack_time(r_at, date);
+    k[14] = r[14] ^ date[3];
+    // the acknowledgement repeats the number of the record it answers: that of the command, or
+    // the next one, of the status following it
+    uint8_t acked = a[14] ^ k[14];
+    if (acked != cmd_type && acked != TYPE_STATUS) return false;
+    unsigned next = acked == TYPE_STATUS;
+    k[9] = r[9] ^ (uint8_t)((a[8] ^ k[8]) - next);
+    unsigned number = (unsigned)((a[9] ^ k[9]) << 8 | (a[8] ^ k[8])) - next;
+    k[10] = r[10] ^ (uint8_t)(number >> 8);
+    uint8_t t[4];
+    int64_t s_made, a_made;
+    if (!find_time(s[10] ^ k[10], s_at, t, &s_made)) return false;
+    for (int i = 11; i <= 13; i++) k[i] = s[i] ^ t[i - 10];
+    // carries the keystream on from byte 16, as far as the command still has a byte to compare
+    // against the report: nothing about what either one means is used here, only that they
+    // agree. Stops one byte short of the command's own checksum, which solve() shows the flap
+    // does not always echo faithfully for the last byte of a plain setting either.
+    for (size_t i = 16; i + 2 < sn; i++) k[i + 1] = r[i + 1] ^ s[i] ^ k[i];
+    if (!checks(a, REC_ACK_LEN, k)) return false;
+    // the acknowledgement has a time of its own, after that of the command
+    for (int i = 0; i < 4; i++) t[i] = a[10 + i] ^ k[10 + i];
+    uint8_t found[4];
+    if (!find_time(t[0], a_at, found, &a_made) || memcmp(t, found, 4) || a_made < s_made) return false;
+
+    memset(key, 0, sizeof *key);
+    key->valid = 1;
+    memcpy(key->hdr, r + 2, 2);
+    key->raw5 = s[5];
+    memcpy(key->k, k, sizeof k);
+    key->reach = (uint8_t)(sn - 1);
+    key->number = (uint16_t)((s[9] ^ k[9]) << 8 | (s[8] ^ k[8]));
+    if (type) *type = cmd_type;
+    return true;
+}
+
 bool rec_read_command(const rec_key_t *key, const uint8_t *b, size_t n, rec_setting_t *out)
 {
     if (!key->valid || n != REC_SETTING_LEN || b[0] != 0x01 || (b[2] ^ 0x07) != key->hdr[0] ||
@@ -332,6 +395,16 @@ size_t rec_plain(const rec_key_t *key, const uint8_t *b, size_t n, uint8_t p[REC
 {
     if (!open_report(key, b, n, p)) return 0;
     return n < REC_KEY_LEN ? n : REC_KEY_LEN;
+}
+
+size_t rec_plain_command(const rec_key_t *key, const uint8_t *b, size_t n, uint8_t p[REC_KEY_LEN])
+{
+    if (!key->valid || n < 6 || b[0] != 0x01 || (b[2] ^ 0x07) != key->hdr[0] || b[3] != key->hdr[1]) return 0;
+    size_t m = n < REC_KEY_LEN ? n : REC_KEY_LEN;
+    // k[5] is always left at 0 (checks() skips it, solve() never sets it), so this also copies
+    // byte 5 through unchanged, as open_report does for a report
+    for (size_t i = 4; i < m; i++) p[i] = (uint8_t)(b[i] ^ key->k[i]);
+    return m;
 }
 
 bool rec_read_answer(const rec_key_t *key, const uint8_t *b, size_t n, uint16_t number, uint16_t *record)

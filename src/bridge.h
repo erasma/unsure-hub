@@ -54,6 +54,9 @@ void bridge_set_time(int offset_min);
 void bridge_request_state(int type);
 // Reads the chips of the memory of the flap now (flap_read_chips).
 void bridge_read_chips(void);
+// Tries to solve the key of a command reaching further than a setting, from the frames frozen
+// by a capture armed on the listening page (flap_solve_further).
+void bridge_solve_further(void);
 
 void bridge_get_status(bridge_status_t *out);
 // A passage as published over MQTT and listed by the web page, which both leave out the

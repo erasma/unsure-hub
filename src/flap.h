@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "capture.h"
 #include "record.h"
 
 #define FLAP_MAX_PETS        8
@@ -17,6 +18,7 @@
 #define FLAP_DEDUP_SLOTS     32
 #define FLAP_CMD_TIMEOUT_MS  30000
 #define FLAP_CURFEW_RETRY_MS 60000     // after a lock change of the curfew which failed
+#define FLAP_PENDING_FRAMES  8          // commands and reports kept for a key learnt later
 // reading the memory of a flap using records
 #define FLAP_LIST_WAIT_MS    20000     // after the flap connects
 #define FLAP_LIST_STEP_MS    45000     // longest wait for the next record
@@ -247,6 +249,19 @@ typedef struct {
     struct { uint8_t hdr[2], first[FLAP_CHIP_LEN], second[FLAP_CHIP_LEN]; } pair;
     bool cfg_dirty;         // names, chip numbers or curfew times of cfg changed: to be saved
     rec_learn_t learn;      // the change heard through another hub, to learn its key
+    struct {                    // a key reaching further than a setting's, from a capture
+        rec_deep_key_t key;     // (capture.h); never saved, no better than any session key is
+        uint8_t type;           // the command type decoded, if key.valid
+        char status[80];        // for the user, "" before the first attempt
+    } deep;
+    struct {                    // commands and reports of an unfamiliar kind, kept whether or
+        // not the command key reaches them yet, so that one learnt from a later command (the
+        // session of a curfew often rotates before the hub happens to send a plain setting) can
+        // still decode them, read back here instead of lost to the log of the check-in cycle
+        capture_frame_t frame[FLAP_PENDING_FRAMES];
+        bool logged[FLAP_PENDING_FRAMES];
+        unsigned next;
+    } pending;
     int64_t utc;            // time of the latest tick, 0 until the clock is synchronised
     int pending_pet;        // slot of the access command in flight, 0 = none
     uint8_t pending_access; // its value (record.h)
@@ -306,6 +321,12 @@ void flap_refuse_lock(flap_t *f, int mode, const char *reason);
 // A command another hub sends to the flap, heard in listening mode: it teaches the key of
 // its session and where the flap keeps the chips.
 void flap_hear_command(flap_t *f, const uint8_t *b, size_t n, flap_time_t t);
+// Tries to solve the key of a command reaching further than a setting (a curfew, say), from a
+// capture armed on the listening page (capture.h): the longest command among frames (an
+// ordinary one is always shorter), the report starting with the same record one byte further,
+// and the acknowledgement of that report — itself a command, of the fixed length every
+// acknowledgement has, found after the report. True if solved; f->deep reports it either way.
+bool flap_solve_further(flap_t *f, const capture_frame_t *frames, int n);
 // Whether settings can be sent: the key of the current session of the flap is known.
 bool flap_command_key_ready(const flap_t *f);
 // The flap has connected to the hub, or come back after a silence: the memory of a flap

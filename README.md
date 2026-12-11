@@ -167,6 +167,35 @@ Keep in mind:
 * The key holds as long as the session of the flap: after its batteries are removed, a new pairing or another hub, capture it again.
 * This was worked out with one flap over one afternoon: check at the flap that a command did what you expect.
 
+<a id="curfew-capture"></a>
+
+#### Solving a setting the command key does not reach
+
+The [command key](#command-key) only covers a setting command up to its 25th byte: enough for the
+lock mode, a pet's access or the time, but not for a curfew written into the flap itself (its
+record reaches byte 60). Reaching further needs one capture of such a command kept whole — its
+content need not be known in advance, only that the report answering it and its acknowledgement
+are captured along with it — which the 60-line log cannot promise: it fills with the check-in
+cycle (`online`, `resync`) every few seconds.
+
+**Capture a command**, in the **Listening mode** card, freezes exactly that: a command of the
+other hub, the report of the flap answering it, and its acknowledgement, kept whatever happens on
+the log around them.
+
+1. **Start listening**, then plug in the other hub and wait until the flap is connected to it.
+2. **Arm the capture**.
+3. In the other hub's app, send **one** setting that reaches further than the command key — a
+   curfew, say, with whatever four windows you like: its content does not need to be chosen in
+   advance.
+4. The card shows **armed, waiting (…/3 kept)**, then the three frames once all are heard: the
+   command, the report, and the acknowledgement, each as hex. **Clear** empties it to try again.
+5. Press **Solve**. It reports how far the key now reaches (a curfew's own content, byte 57, from
+   a single capture of any content — nothing about the setting sent needs to be guessed) or why it
+   could not: a wrong capture (a command and a report of different sessions, say) is refused rather
+   than guessed at. The result (`capture.solved` in `/api/status`) is not saved: it is lost, like
+   any session key, at the next pairing.
+6. Unplug the other hub, then **Stop listening**.
+
 <a id="passages"></a>
 
 #### Pets of a flap sending long reports
@@ -287,6 +316,7 @@ The protocol logic (`src/flap.c`), the records (`src/record.c`) and the reading 
 gcc -std=gnu11 -Wall -Wextra -Werror -I src src/flap.c src/record.c test/test_flap.c -lm -o test_flap && ./test_flap
 gcc -std=gnu11 -Wall -Wextra -Werror -I src src/record.c test/test_record.c -o test_record && ./test_record
 gcc -std=gnu11 -Wall -Wextra -Werror -I src src/listen.c test/test_listen.c -o test_listen && ./test_listen
+gcc -std=gnu11 -Wall -Wextra -Werror -I src src/capture.c test/test_capture.c -o test_capture && ./test_capture
 ```
 
 ## Project layout

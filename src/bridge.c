@@ -30,7 +30,8 @@ static const char *TAG = "bridge";
 typedef enum { MSG_FRAME, MSG_TX, MSG_TX_ACK, MSG_REPUBLISH, MSG_SET_LOCK, MSG_RENAME,
                MSG_PASSAGE_DIR, MSG_CALIB_RESET, MSG_ADD_PET, MSG_SET_LOCATION,
                MSG_HUB_FRAME, MSG_SET_ACCESS, MSG_SET_CURFEW, MSG_CURFEW_TIMES, MSG_CONNECTED,
-               MSG_READ_CHIPS, MSG_SET_TIME, MSG_REMOVE_CHIP, MSG_CURFEW_EXTRA, MSG_CURFEW_WINDOW, MSG_REQUEST_STATE } msg_type_t;
+               MSG_READ_CHIPS, MSG_SET_TIME, MSG_REMOVE_CHIP, MSG_CURFEW_EXTRA, MSG_CURFEW_WINDOW, MSG_REQUEST_STATE,
+               MSG_SOLVE_FURTHER } msg_type_t;
 
 typedef struct {
     uint8_t type;
@@ -795,6 +796,11 @@ void bridge_read_chips(void)
     post(MSG_READ_CHIPS, NULL, 0);
 }
 
+void bridge_solve_further(void)
+{
+    post(MSG_SOLVE_FURTHER, NULL, 0);
+}
+
 void bridge_remove_chip(int slot)
 {
     const uint8_t data = (uint8_t)slot;
@@ -1008,6 +1014,14 @@ static void bridge_task(void *arg)
                 if (hub_listening()) flap_refuse_chips(&s_flap, "the hub is in listening mode");
                 else flap_read_chips(&s_flap, now_ms());
                 break;
+            case MSG_SOLVE_FURTHER: {
+                capture_frame_t frames[CAPTURE_FRAMES];
+                bool armed;
+                int n = hub_capture(frames, CAPTURE_FRAMES, &armed);
+                flap_solve_further(&s_flap, frames, n);
+                push_all();
+                break;
+            }
             case MSG_REMOVE_CHIP:
                 if (hub_listening()) {
                     flap_refuse_removal(&s_flap, m.data[0], "the hub is in listening mode");

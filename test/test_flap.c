@@ -2266,6 +2266,157 @@ static void test_states_of_earlier_firmwares_load(void)
     CHECK(!flap_state_size_ok(0) && !flap_state_size_ok(530) && !flap_state_size_ok(640));
 }
 
+// A session used only to test flap_solve_further, built the same way as test_record.c's own
+// synthetic frames (duplicated here rather than shared, since both are test-only helpers).
+static const uint8_t DEEP_HDR[2] = { 0x3a, 0xc5 };
+static uint8_t deep_stream(int i) { return (uint8_t)(0x5b + i * 29); }
+
+static void deep_seal(uint8_t *b, size_t n, const uint8_t *plain, bool from_hub)
+{
+    uint8_t x = 0xb9;
+    for (size_t i = 4; i < n - 1; i++) {
+        if (i != 5) x ^= plain[i];
+    }
+    b[0] = 0x01;
+    b[1] = 0x44;
+    b[2] = from_hub ? DEEP_HDR[0] ^ 0x07 : DEEP_HDR[0];
+    b[3] = DEEP_HDR[1];
+    for (size_t i = 4; i < n; i++) b[i] = (uint8_t)((i == n - 1 ? x : plain[i]) ^ deep_stream((int)i));
+}
+
+static void test_solve_further_from_a_capture(void)
+{
+    flap_t f = { 0 };
+    int64_t at = UTC;
+    unsigned number = 0x0cea;
+
+    uint8_t ps[59] = { [4] = 57, [5] = 0x91, [6] = REC_CURFEW,
+                        [8] = (uint8_t)number, [9] = (uint8_t)(number >> 8) };
+    rec_pack_time(at, ps + 10);
+    for (int i = 14; i < 58; i++) ps[i] = (uint8_t)(i * 13 + 1);
+    uint8_t s[59];
+    deep_seal(s, 59, ps, true);
+
+    uint8_t pr[60] = { [4] = 58, [5] = 0x91, [6] = 52, [7] = REC_CURFEW,
+                        [9] = (uint8_t)number, [10] = (uint8_t)(number >> 8) };
+    rec_pack_time(at - 8, pr + 11);
+    for (int i = 15; i < 59; i++) pr[i] = (uint8_t)((i - 1) * 13 + 1);
+    uint8_t r[60];
+    deep_seal(r, 60, pr, false);
+
+    uint8_t pa[18] = { [4] = 16, [5] = 0x91, [8] = (uint8_t)number, [9] = (uint8_t)(number >> 8),
+                        [14] = REC_CURFEW };
+    rec_pack_time(at + 7, pa + 10);
+    uint8_t a[18];
+    deep_seal(a, 18, pa, true);
+
+    capture_frame_t frames[3] = { 0 };
+    strcpy(frames[0].tag, "txcmd");
+    memcpy(frames[0].bytes, s, 59);
+    frames[0].len = 59;
+    frames[0].at = at + 3;
+    strcpy(frames[1].tag, "data");
+    memcpy(frames[1].bytes, r, 60);
+    frames[1].len = 60;
+    frames[1].at = at + 5;
+    strcpy(frames[2].tag, "txcmd");    // the acknowledgement: a command too, sent the same way
+    memcpy(frames[2].bytes, a, 18);
+    frames[2].len = 18;
+    frames[2].at = at + 7;
+
+    CHECK(flap_solve_further(&f, frames, 3));
+    CHECK(f.deep.key.valid && f.deep.type == REC_CURFEW);
+    CHECK(strstr(f.deep.status, "byte 57"));
+
+    // the hub's own ordinary traffic (acknowledging some other report, polling the flap's
+    // state) comes and goes around the triplet of interest, as seen on a real capture: it is
+    // skipped since nothing but the curfew command is this long, and nothing but its own report
+    // is exactly one byte longer
+    capture_frame_t noisy[7] = { 0 };
+    strcpy(noisy[0].tag, "txcmd");    // an acknowledgement of some unrelated report
+    noisy[0].len = 18;
+    strcpy(noisy[1].tag, "data");     // some unrelated report, not answering noisy[0] either
+    noisy[1].len = 30;
+    memcpy(noisy[2].bytes, s, 59);
+    strcpy(noisy[2].tag, "txcmd");
+    noisy[2].len = 59;
+    noisy[2].at = at + 3;
+    strcpy(noisy[3].tag, "txcmd");    // a request to the flap, in flight before its report lands
+    noisy[3].len = 20;
+    memcpy(noisy[4].bytes, r, 60);
+    strcpy(noisy[4].tag, "data");
+    noisy[4].len = 60;
+    noisy[4].at = at + 5;
+    strcpy(noisy[5].tag, "data");     // the report of that other request, same length as above
+    noisy[5].len = 19;
+    memcpy(noisy[6].bytes, a, 18);
+    strcpy(noisy[6].tag, "txcmd");
+    noisy[6].len = 18;
+    noisy[6].at = at + 7;
+    flap_t f2 = { 0 };
+    CHECK(flap_solve_further(&f2, noisy, 7));
+    CHECK(f2.deep.key.valid && f2.deep.type == REC_CURFEW);
+}
+
+// A report may run on with another record besides the one answering the command, as real
+// reports often do: only a long enough "data" frame is taken, not an exact length.
+static void test_solve_further_accepts_a_longer_report(void)
+{
+    flap_t f = { 0 };
+    int64_t at = UTC;
+    unsigned number = 0x0cea;
+
+    uint8_t ps[59] = { [4] = 57, [5] = 0x91, [6] = REC_CURFEW,
+                        [8] = (uint8_t)number, [9] = (uint8_t)(number >> 8) };
+    rec_pack_time(at, ps + 10);
+    for (int i = 14; i < 58; i++) ps[i] = (uint8_t)(i * 13 + 1);
+    uint8_t s[59];
+    deep_seal(s, 59, ps, true);
+
+    uint8_t pr[75] = { [4] = 73, [5] = 0x91, [6] = 52, [7] = REC_CURFEW,
+                        [9] = (uint8_t)number, [10] = (uint8_t)(number >> 8) };
+    rec_pack_time(at - 8, pr + 11);
+    for (int i = 15; i < 59; i++) pr[i] = (uint8_t)((i - 1) * 13 + 1);
+    for (int i = 59; i < 74; i++) pr[i] = (uint8_t)(i * 3);    // another record, content unused
+    uint8_t r[75];
+    deep_seal(r, 75, pr, false);
+
+    uint8_t pa[18] = { [4] = 16, [5] = 0x91, [8] = (uint8_t)number, [9] = (uint8_t)(number >> 8),
+                        [14] = REC_CURFEW };
+    rec_pack_time(at + 7, pa + 10);
+    uint8_t a[18];
+    deep_seal(a, 18, pa, true);
+
+    capture_frame_t frames[3] = { 0 };
+    strcpy(frames[0].tag, "txcmd");
+    memcpy(frames[0].bytes, s, 59);
+    frames[0].len = 59;
+    frames[0].at = at + 3;
+    strcpy(frames[1].tag, "data");
+    memcpy(frames[1].bytes, r, 75);
+    frames[1].len = 75;
+    frames[1].at = at + 5;
+    strcpy(frames[2].tag, "txcmd");
+    memcpy(frames[2].bytes, a, 18);
+    frames[2].len = 18;
+    frames[2].at = at + 7;
+
+    CHECK(flap_solve_further(&f, frames, 3));
+    CHECK(f.deep.key.valid && f.deep.type == REC_CURFEW);
+}
+
+static void test_solve_further_needs_the_whole_triplet(void)
+{
+    flap_t f = { 0 };
+    capture_frame_t frames[2] = { 0 };
+    strcpy(frames[0].tag, "txcmd");
+    frames[0].len = 59;
+    strcpy(frames[1].tag, "data");
+    frames[1].len = 60;
+    CHECK(!flap_solve_further(&f, frames, 2));
+    CHECK(frames[0].len && !f.deep.key.valid && f.deep.status[0]);
+}
+
 static void test_garbage_frames_are_safe(void)
 {
     flap_t f = make(true, true);
@@ -2362,6 +2513,9 @@ int main(void)
     test_records_second_record_without_chip_is_learnt_from_two_pets();
     test_records_battery();
     test_states_of_earlier_firmwares_load();
+    test_solve_further_from_a_capture();
+    test_solve_further_accepts_a_longer_report();
+    test_solve_further_needs_the_whole_triplet();
     test_garbage_frames_are_safe();
     printf("All flap tests passed\n");
     return 0;

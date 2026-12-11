@@ -1427,6 +1427,80 @@ static bool hear_report(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
     return true;
 }
 
+static const char *cmd_type_name(uint8_t type)
+{
+    switch (type) {
+    case REC_TIME: return "time (type 0x07)";
+    case REC_REGISTER: return "register (type 0x09)";
+    case REC_CURFEW: return "curfew (type 0x12)";
+    default: {
+        static char text[24];
+        snprintf(text, sizeof text, "type 0x%02x", type);
+        return text;
+    }
+    }
+}
+
+// Keeps a frame of an unfamiliar kind for flap_replay_pending, whether or not the command key
+// reaches it yet. Returns its slot.
+static unsigned remember(flap_t *f, const char *tag, const uint8_t *b, size_t n)
+{
+    unsigned i = f->pending.next++ % FLAP_PENDING_FRAMES;
+    capture_frame_t *fr = &f->pending.frame[i];
+    snprintf(fr->tag, sizeof fr->tag, "%s", tag);
+    fr->len = n < CAPTURE_FRAME_MAX ? n : CAPTURE_FRAME_MAX;
+    memcpy(fr->bytes, b, fr->len);
+    f->pending.logged[i] = false;
+    return i;
+}
+
+// The start of a curfew's first window, as far as bytes 22-23 go: the minute exactly, the hour
+// only to within a multiple of 8 (found from 7 commands of the official hub, 2026-12-10: the
+// nibble this reads is (hour - 1) mod 8, with no pattern found yet for which group of 8 it is).
+static void curfew_window1_hint(const uint8_t *p, char *out, size_t outsz)
+{
+    unsigned minute = ((unsigned)(p[23] & 0x0f) << 2) | (p[22] >> 6 & 3);
+    unsigned hour_mod8 = ((p[23] >> 4 & 7) + 1) % 8;
+    snprintf(out, outsz, ", curfew window 1 start: %u:%02u (hour mod 8)", hour_mod8, minute);
+}
+
+// Decodes a kept frame as far as the key reaches, for diagnosis, and logs it if it does. True if
+// it did, so the caller can mark it logged.
+static bool try_log(flap_t *f, const rec_key_t *key, const capture_frame_t *fr, const char *note)
+{
+    uint8_t p[REC_KEY_LEN];
+    size_t m = !strcmp(fr->tag, "txcmd") ? rec_plain_command(key, fr->bytes, fr->len, p)
+                                         : rec_plain(key, fr->bytes, fr->len, p);
+    if (m <= 6) return false;
+    char hex[2 * REC_KEY_LEN + 1] = { 0 };
+    for (size_t i = 4; i < m; i++) snprintf(hex + 2 * (i - 4), 3, "%02x", p[i]);
+    char curfew[48] = { 0 };
+    if (!strcmp(fr->tag, "txcmd") && p[6] == REC_CURFEW && m > 23) curfew_window1_hint(p, curfew, sizeof curfew);
+    if (!strcmp(fr->tag, "txcmd")) {
+        flog(f, "command %s (%u bytes)%s decoded up to byte %u: %s%s",
+             cmd_type_name(p[6]), (unsigned)fr->len, note, (unsigned)(m - 1), hex, curfew);
+    } else {
+        flog(f, "flap answered (%u bytes)%s decoded up to byte %u: %s",
+             (unsigned)fr->len, note, (unsigned)(m - 1), hex);
+    }
+    return true;
+}
+
+// A key just learnt or renewed may explain frames kept earlier, from before the session it is
+// of was known: the session of a curfew often rotates before the hub happens to send a plain
+// setting to learn from.
+static void replay_pending(flap_t *f)
+{
+    const rec_key_t *key = &f->st.records.key;
+    if (!key->valid) return;
+    for (int i = 0; i < FLAP_PENDING_FRAMES; i++) {
+        if (!f->pending.logged[i] && f->pending.frame[i].len &&
+            try_log(f, key, &f->pending.frame[i], " (replayed)")) {
+            f->pending.logged[i] = true;
+        }
+    }
+}
+
 void flap_hear_command(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
 {
     if (!t.valid) return;
@@ -1443,11 +1517,59 @@ void flap_hear_command(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
         // the setting which taught it tells where the flap keeps its chip
         if (rec_read_command(current, f->learn.setting, REC_SETTING_LEN, &s)) note_access(f, &s);
         publish(f, FLAP_PUB_ALL, 0);
+        replay_pending(f);
     } else if (rec_read_command(current, b, n, &s)) {
         if (s.number > current->number) current->number = s.number;
         f->dirty = true;
         note_access(f, &s);
+    } else {
+        // a command of a kind nothing above reads: kept for diagnosis (a curfew, say), decoded
+        // right away if the key already reaches it, or later by replay_pending otherwise
+        unsigned i = remember(f, "txcmd", b, n);
+        if (current->valid && try_log(f, current, &f->pending.frame[i], "")) f->pending.logged[i] = true;
     }
+}
+
+bool flap_solve_further(flap_t *f, const capture_frame_t *frames, int n)
+{
+    // the setting itself: the longest command of the hub kept, since an ordinary one (an
+    // acknowledgement, a request, a setting the command key already reaches) is always shorter
+    int si = -1;
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(frames[i].tag, "txcmd") && (si < 0 || frames[i].len > frames[si].len)) si = i;
+    }
+    // the report starting with the same record, one byte further, possibly running on with
+    // other records besides (wherever it falls: the hub's own ordinary commands, acknowledging
+    // the flap's other reports or polling its state, come and go around it)
+    int ri = -1;
+    for (int i = si + 1; si >= 0 && i < n; i++) {
+        if (!strcmp(frames[i].tag, "data") && frames[i].len >= frames[si].len + 1) { ri = i; break; }
+    }
+    // the acknowledgement of that report: itself a command, sent the same way, of the fixed
+    // length every acknowledgement has
+    int ai = -1;
+    for (int i = ri + 1; ri >= 0 && i < n; i++) {
+        if (!strcmp(frames[i].tag, "txcmd") && frames[i].len == REC_ACK_LEN) { ai = i; break; }
+    }
+    if (si < 0 || ri < 0 || ai < 0) {
+        snprintf(f->deep.status, sizeof f->deep.status,
+                 "capture incomplete: a command, its report and its acknowledgement are needed");
+        return false;
+    }
+    const capture_frame_t *s = &frames[si], *r = &frames[ri], *a = &frames[ai];
+    rec_deep_key_t key;
+    uint8_t type;
+    if (!rec_solve_further(s->bytes, s->len, s->at, r->bytes, r->len, r->at,
+                           a->bytes, a->len, a->at, &key, &type)) {
+        snprintf(f->deep.status, sizeof f->deep.status, "could not solve: the capture does not fit a command");
+        return false;
+    }
+    f->deep.key = key;
+    f->deep.type = type;
+    snprintf(f->deep.status, sizeof f->deep.status, "key known up to byte %u of command type 0x%02x",
+             key.reach - 1u, type);
+    flog(f, "DEEP KEY: %s", f->deep.status);
+    return true;
 }
 
 void flap_refuse_access(flap_t *f, int slot, int access, const char *reason)
@@ -2275,6 +2397,15 @@ void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int
         // learn_key made this session the active one; its byte 4 gives the length
         if (b[4] == (uint8_t)((n - 2) ^ f->st.sessions[f->st.active].k[4])) handle_long_report(f, b, n, t);
         return;
+    }
+    {
+        // a report of a kind nothing above reads: kept for diagnosis, decoded right away if the
+        // key already reaches it, or later by replay_pending otherwise
+        unsigned i = remember(f, "data", b, n);
+        if (f->st.records.key.valid && try_log(f, &f->st.records.key, &f->pending.frame[i], "")) {
+            f->pending.logged[i] = true;
+            return;
+        }
     }
     if (!s || b[4] != (uint8_t)((n - 2) ^ s->k[4])) return;
     const uint8_t *k = s->k;

@@ -91,6 +91,25 @@ static bool hear(const change_t *c, int64_t at, int64_t report_delay, int64_t ac
     return rec_hear_command(&l, c->a, 18, at + 3 + report_delay + ack_delay, key);
 }
 
+// A curfew command (59 bytes, REC_CURFEW) and the report answering it (60), arbitrary content:
+// rec_solve_further is not told what either one means, only that they agree.
+static void curfew_setting(uint8_t b[59], unsigned number, int64_t made)
+{
+    uint8_t p[59] = { [4] = 57, [5] = 0x91, [6] = REC_CURFEW, [8] = (uint8_t)number, [9] = (uint8_t)(number >> 8) };
+    rec_pack_time(made, p + 10);
+    for (int i = 14; i < 58; i++) p[i] = (uint8_t)(i * 13 + 1);
+    seal(b, 59, p, true);
+}
+
+static void curfew_report(uint8_t b[60], unsigned number, int64_t made)
+{
+    uint8_t p[60] = { [4] = 58, [5] = 0x91, [6] = 52, [7] = REC_CURFEW,
+                       [9] = (uint8_t)number, [10] = (uint8_t)(number >> 8) };
+    rec_pack_time(made, p + 11);
+    for (int i = 15; i < 59; i++) p[i] = (uint8_t)((i - 1) * 13 + 1);
+    seal(b, 60, p, false);
+}
+
 static void check_key(const rec_key_t *key)
 {
     CHECK(key->valid && !memcmp(key->hdr, HDR, 2) && key->number == 0x0cea);
@@ -419,6 +438,88 @@ static void test_garbage_is_safe(void)
     CHECK(!key.valid);
 }
 
+static void test_solve_further_from_a_curfew(void)
+{
+    int64_t at = UTC;
+    uint8_t s[59], r[60], a[18];
+    curfew_setting(s, 0x0cea, at);
+    curfew_report(r, 0x0cea, at - 8);
+    ack(a, REC_CURFEW, 0x0cea, at + 7);
+
+    rec_deep_key_t key = { 0 };
+    uint8_t type = 0;
+    CHECK(rec_solve_further(s, 59, at + 3, r, 60, at + 5, a, 18, at + 7, &key, &type));
+    CHECK(key.valid && type == REC_CURFEW);
+    CHECK(!memcmp(key.hdr, HDR, 2));
+    CHECK(key.raw5 == (uint8_t)(0x91 ^ stream(5)));
+    for (int i = 4; i <= 57; i++) {
+        if (i != 5) CHECK(key.k[i] == stream(i));
+    }
+    CHECK(key.number == 0x0cea);
+
+    // the acknowledgement of the status that automatically follows works just as well
+    rec_deep_key_t key2 = { 0 };
+    ack(a, 0x0d, 0x0ceb, at + 7);    // TYPE_STATUS, private to record.c
+    CHECK(rec_solve_further(s, 59, at + 3, r, 60, at + 5, a, 18, at + 7, &key2, NULL));
+    for (int i = 4; i <= 57; i++) {
+        if (i != 5) CHECK(key2.k[i] == stream(i));
+    }
+}
+
+// A report may run on with other records besides the one answering the command: only a
+// minimum length is asked of it.
+static void test_solve_further_accepts_a_longer_report(void)
+{
+    int64_t at = UTC;
+    uint8_t s[59], a[18];
+    curfew_setting(s, 0x0cea, at);
+    ack(a, REC_CURFEW, 0x0cea, at + 7);
+
+    uint8_t p[75] = { 0 };
+    for (int i = 59; i < 75; i++) p[i] = (uint8_t)(i * 7);    // another record follows, content unused
+    p[4] = 73;
+    p[5] = 0x91;
+    p[6] = 52;
+    p[7] = REC_CURFEW;
+    p[9] = (uint8_t)0x0cea;
+    p[10] = (uint8_t)(0x0cea >> 8);
+    rec_pack_time(at - 8, p + 11);
+    for (int i = 15; i < 59; i++) p[i] = (uint8_t)((i - 1) * 13 + 1);
+    uint8_t r[75];
+    seal(r, 75, p, false);
+
+    rec_deep_key_t key = { 0 };
+    CHECK(rec_solve_further(s, 59, at + 3, r, 75, at + 5, a, 18, at + 7, &key, NULL));
+    for (int i = 4; i <= 57; i++) {
+        if (i != 5) CHECK(key.k[i] == stream(i));
+    }
+}
+
+static void test_solve_further_rejects_mismatches(void)
+{
+    int64_t at = UTC;
+    uint8_t s[59], r[60], a[18];
+    curfew_setting(s, 0x0cea, at);
+    curfew_report(r, 0x0cea, at - 8);
+    ack(a, REC_CURFEW, 0x0cea, at + 7);
+    rec_deep_key_t key;
+
+    CHECK(!rec_solve_further(s, 59, at + 3, r, 60, at + 5, a, 18, at + 7 + 60, &key, NULL));   // too late
+
+    uint8_t other_session[18];
+    memcpy(other_session, a, 18);
+    other_session[3] ^= 1;
+    CHECK(!rec_solve_further(s, 59, at + 3, r, 60, at + 5, other_session, 18, at + 7, &key, NULL));
+
+    uint8_t short_report[60];
+    memcpy(short_report, r, 60);
+    CHECK(!rec_solve_further(s, 59, at + 3, short_report, 59, at + 5, a, 18, at + 7, &key, NULL));
+
+    uint8_t wrong_ack_type[18];
+    ack(wrong_ack_type, 0x0b, 0x0cea, at + 7);
+    CHECK(!rec_solve_further(s, 59, at + 3, r, 60, at + 5, wrong_ack_type, 18, at + 7, &key, NULL));
+}
+
 int main(void)
 {
     test_pack_time();
@@ -432,6 +533,9 @@ int main(void)
     test_unpack_time_is_the_reverse_of_pack();
     test_first_record_told_from_a_setting_command();
     test_garbage_is_safe();
+    test_solve_further_from_a_curfew();
+    test_solve_further_accepts_a_longer_report();
+    test_solve_further_rejects_mismatches();
     printf("All record tests passed\n");
     return 0;
 }

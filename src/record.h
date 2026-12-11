@@ -64,6 +64,19 @@ typedef struct {
     uint16_t number;            // of the latest setting command heard or sent
 } rec_key_t;
 
+// A key reaching further than a setting's, for a command captured on purpose (a curfew, say):
+// never saved, since a session does not survive a reboot any better once this is known. 90
+// covers a curfew (59 bytes long) with margin for a longer command not met yet.
+#define REC_DEEP_KEY_LEN 90
+typedef struct {
+    uint8_t valid;
+    uint8_t hdr[2];
+    uint8_t raw5;
+    uint8_t k[REC_DEEP_KEY_LEN];
+    uint8_t reach;              // bytes 4..reach-1 of k are known
+    uint16_t number;
+} rec_deep_key_t;
+
 typedef struct {
     uint8_t target[REC_TARGET_LEN];
     uint8_t value;
@@ -106,6 +119,17 @@ void rec_hear_report(rec_learn_t *l, const uint8_t *b, size_t n, int64_t utc);
 // the acknowledgement of that report.
 bool rec_hear_command(rec_learn_t *l, const uint8_t *b, size_t n, int64_t utc, rec_key_t *key);
 
+// Solves the keystream of a command reaching further than a plain setting (a curfew, say), from
+// the command itself, the report of the flap answering it, and the hub's acknowledgement of
+// that report: a capture made on purpose, of one command whose content need not be known, kept
+// whole by the listening page (see capture.h) while nothing else may reach that far. Fills
+// key->reach up to the command's own length, less one: the flap does not always echo a
+// setting's very last data byte faithfully (see solve() in record.c), which is not assumed to
+// hold for an unfamiliar command, so that byte is left out. True if every check this allows
+// agrees; type, if not NULL, is set to the type of the command decoded along the way.
+bool rec_solve_further(const uint8_t *s, size_t sn, int64_t s_at, const uint8_t *r, size_t rn, int64_t r_at,
+                       const uint8_t *a, size_t an, int64_t a_at, rec_deep_key_t *key, uint8_t *type);
+
 // The setting of a command to the flap. False for any other frame or another session.
 bool rec_read_command(const rec_key_t *key, const uint8_t *b, size_t n, rec_setting_t *out);
 // The setting a report of the flap starts with. False for any other frame or another session.
@@ -125,6 +149,10 @@ void rec_build_ack_of(const rec_key_t *key, uint16_t record, int64_t utc, uint8_
 // The plain bytes of a report of the session as far as the key goes (bytes 4 up to REC_KEY_LEN);
 // returns how many of them are in p, 0 if the frame is not a report of the session.
 size_t rec_plain(const rec_key_t *key, const uint8_t *b, size_t n, uint8_t p[REC_KEY_LEN]);
+// The plain bytes of a command of the session (sent by a hub) as far as the key goes, whatever
+// its own type or length: for a command no other function here recognizes. Returns how many of
+// them are in p, 0 if the frame is not a command of the session.
+size_t rec_plain_command(const rec_key_t *key, const uint8_t *b, size_t n, uint8_t p[REC_KEY_LEN]);
 // The command acknowledging the record of a setting of that number.
 void rec_build_ack(const rec_key_t *key, uint16_t record, int64_t utc, uint8_t out[REC_ACK_LEN]);
 // The first answer to the request of that number: its acknowledgement, then the record of

@@ -194,6 +194,26 @@ static void add_hex(cJSON *o, const char *key, const uint8_t *bytes, size_t n)
     cJSON_AddStringToObject(o, key, text);
 }
 
+// Like add_hex, but for a whole frame rather than a chip number.
+static void add_frame_hex(cJSON *o, const char *key, const uint8_t *bytes, size_t n)
+{
+    char text[2 * CAPTURE_FRAME_MAX + 1] = "";
+    for (size_t i = 0; i < n && i < CAPTURE_FRAME_MAX; i++) snprintf(text + 2 * i, 3, "%02x", bytes[i]);
+    cJSON_AddStringToObject(o, key, text);
+}
+
+// Like add_frame_hex, but for a key not every byte of which is known yet: "??" for one that
+// is not, bit i of known standing for byte i.
+static void add_masked_hex(cJSON *o, const char *key, const uint8_t *bytes, size_t n, uint32_t known)
+{
+    char text[2 * CAPTURE_FRAME_MAX + 1] = "";
+    for (size_t i = 0; i < n && i < CAPTURE_FRAME_MAX; i++) {
+        if (known & (1u << i)) snprintf(text + 2 * i, 3, "%02x", bytes[i]);
+        else memcpy(text + 2 * i, "??", 2);
+    }
+    cJSON_AddStringToObject(o, key, text);
+}
+
 // The directions told by the user, and the records whose chip numbers can be read.
 static void add_calibration(cJSON *o, const flap_t *f)
 {
@@ -216,6 +236,26 @@ static void add_calibration(cJSON *o, const flap_t *f)
     for (int pos = 0; pos < FLAP_LONG_RECORDS; pos++) {
         if (f->st.chip_key.known & (1u << pos)) cJSON_AddItemToArray(readable, cJSON_CreateNumber(pos + 1));
     }
+}
+
+// The frames frozen by a capture armed on the listening page: a command of a hub, the report
+// answering it and its acknowledgement, kept whole however long the check-in cycle runs.
+static void add_capture(cJSON *o, const flap_t *f)
+{
+    capture_frame_t frames[CAPTURE_FRAMES];
+    bool armed;
+    int n = hub_capture(frames, CAPTURE_FRAMES, &armed);
+    cJSON *c = cJSON_AddObjectToObject(o, "capture");
+    cJSON_AddBoolToObject(c, "armed", armed);
+    cJSON *list = cJSON_AddArrayToObject(c, "frames");
+    for (int i = 0; i < n; i++) {
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddStringToObject(entry, "tag", frames[i].tag);
+        add_frame_hex(entry, "hex", frames[i].bytes, frames[i].len);
+        cJSON_AddNumberToObject(entry, "len", (double)frames[i].len);
+        cJSON_AddItemToArray(list, entry);
+    }
+    add_opt_string(c, "solved", f->deep.status[0] ? f->deep.status : NULL);
 }
 
 // "12:34:..." with colons, in the order of the bytes on air.
@@ -261,6 +301,7 @@ static cJSON *status_json(const bridge_status_t *s)
     cJSON_AddStringToObject(o, "firmware", esp_app_get_description()->version);
     cJSON_AddBoolToObject(o, "listening", hub_listening());
     add_listening(o);
+    add_capture(o, f);
     // the heap is small: shown to keep an eye on it
     cJSON *heap = cJSON_AddObjectToObject(o, "heap");
     cJSON_AddNumberToObject(heap, "free", esp_get_free_heap_size());
@@ -275,6 +316,7 @@ static cJSON *status_json(const bridge_status_t *s)
         cJSON *so = cJSON_AddObjectToObject(o, "session");
         cJSON_AddStringToObject(so, "id", id);
         cJSON_AddBoolToObject(so, "verified", session->verified);
+        add_masked_hex(so, "key", session->k, FLAP_KEY_LEN, session->known);
     } else {
         cJSON_AddNullToObject(o, "session");
     }
@@ -285,6 +327,8 @@ static cJSON *status_json(const bridge_status_t *s)
         cJSON *command_key = cJSON_AddObjectToObject(o, "command_key");
         cJSON_AddStringToObject(command_key, "session", id);
         cJSON_AddBoolToObject(command_key, "ready", flap_command_key_ready(f));
+        // bytes 4 to REC_KEY_LEN-1 of the keystream itself, for diagnosis (0..3 and 5 unused)
+        add_frame_hex(command_key, "key", key->k + 4, REC_KEY_LEN - 4);
     } else {
         cJSON_AddNullToObject(o, "command_key");
     }
@@ -864,6 +908,11 @@ static esp_err_t listen_post(httpd_req_t *r)
         if (!strcmp(value, "default")) hub_default_address(a);
         else if (too_long || !parse_eui64(value, a)) return message(r, "400 Bad Request", "Invalid request", "The address must be 16 hex digits.", 0);
         hub_set_address(a);
+    } else if (form_get(body, "capture", value, sizeof value, &too_long)) {
+        if (!strcmp(value, "arm")) hub_capture_arm();
+        else if (!strcmp(value, "clear")) hub_capture_clear();
+        else if (!strcmp(value, "solve")) bridge_solve_further();
+        else return message(r, "400 Bad Request", "Invalid request", "Choose arm, clear or solve.", 0);
     } else {
         form_get(body, "action", action, sizeof action, &too_long);
         if (strcmp(action, "on") && strcmp(action, "off"))

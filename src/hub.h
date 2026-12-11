@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "capture.h"
 #include "listen.h"
 
 // Install the session keystream used to encrypt commands.
@@ -54,3 +55,12 @@ void hub_get_address(uint8_t out[8]);
 void hub_set_address(const uint8_t addr[8]);
 // The one built from the MAC of the chip, which hub_set_address replaces.
 void hub_default_address(uint8_t out[8]);
+
+// Freezes a command of a hub, the report answering it and its acknowledgement, while listening:
+// so a setting reaching further than the usual command key (a curfew, say) is not lost in the
+// noise of the check-in cycle before it can be read back on the status page.
+void hub_capture_arm(void);
+void hub_capture_clear(void);
+// Copies the frames captured so far into out (at most max), and tells through *armed whether
+// the capture is still waiting for more. Returns how many were copied.
+int hub_capture(capture_frame_t *out, int max, bool *armed);

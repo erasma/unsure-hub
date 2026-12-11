@@ -37,6 +37,7 @@
 #include "hub_config.h"
 #include <time.h>
 
+#include "capture.h"
 #include "listen.h"
 #include "ota.h"
 #include "status_led.h"
@@ -78,6 +79,7 @@ static listen_t heard;
 static portMUX_TYPE heard_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t listen_filter[8];     // the hub the log follows, while has_filter
 static volatile bool has_filter;
+static capture_t capture;            // guarded by heard_mux, like the rest of listening mode
 
 static volatile bool dev_online;
 static volatile int64_t last_beacon_us;
@@ -182,6 +184,30 @@ int hub_heard(listen_peer_t *out, int max)
     return n;
 }
 
+void hub_capture_arm(void)
+{
+    taskENTER_CRITICAL(&heard_mux);
+    capture_arm(&capture);
+    taskEXIT_CRITICAL(&heard_mux);
+}
+
+void hub_capture_clear(void)
+{
+    taskENTER_CRITICAL(&heard_mux);
+    capture_clear(&capture);
+    taskEXIT_CRITICAL(&heard_mux);
+}
+
+int hub_capture(capture_frame_t *out, int max, bool *armed)
+{
+    taskENTER_CRITICAL(&heard_mux);
+    int n = capture.count < max ? capture.count : max;
+    memcpy(out, capture.frames, (size_t)n * sizeof *out);
+    *armed = capture.armed;
+    taskEXIT_CRITICAL(&heard_mux);
+    return n;
+}
+
 bool hub_get_listen_filter(uint8_t out[8])
 {
     taskENTER_CRITICAL(&heard_mux);
@@ -232,6 +258,7 @@ void hub_set_listening(bool on)
         taskENTER_CRITICAL(&heard_mux);
         memset(&heard, 0, sizeof heard);
         has_filter = false;
+        capture_clear(&capture);
         taskEXIT_CRITICAL(&heard_mux);
     }
     listening = on;         // first: nothing may be sent from now on
@@ -590,6 +617,9 @@ static void listen_frame(const rxf_t *r)
     // the table of the status page offers its addresses: this tells when a new hub is heard
     if (f.new_hub && shown) hub_log("listen-hub ", f.src, 8);
     if (shown) hub_log(f.tag, f.payload, (int)f.len);
+    taskENTER_CRITICAL(&heard_mux);
+    capture_add(&capture, f.tag, f.payload, f.len, (int64_t)time(NULL));
+    taskEXIT_CRITICAL(&heard_mux);
     // its commands teach how to send them: see record.h
     if (!strcmp(f.tag, "txcmd ")) bridge_on_hub_frame(f.payload, (int)f.len);
     if (f.report) {

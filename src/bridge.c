@@ -1043,7 +1043,8 @@ static void bridge_task(void *arg)
                 }
                 break;
             case MSG_REQUEST_STATE:
-                if (!hub_listening()) flap_request_state(&s_flap, m.data[0], now_ms());
+                if (hub_listening()) hub_arm_inject();
+                flap_request_state(&s_flap, m.data[0], now_ms());
                 break;
             case MSG_CLEAR_CURFEW_MEMORY:
                 if (hub_listening()) flap_refuse_curfew_clear(&s_flap, "the hub is in listening mode");

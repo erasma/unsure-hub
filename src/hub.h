@@ -42,6 +42,12 @@ void hub_get_radio(hub_radio_t *out);
 void hub_set_listening(bool on);
 bool hub_listening(void);
 
+// Active listening: answers the flap's own next check-in with whatever hub_queue_record (not
+// hub_queue_lock or hub_queue_write) then queues, as outside listening mode, without leaving
+// listening mode and racing the other hub for every following check-in. Expires on its own a
+// few seconds after being armed if nothing was queued meanwhile.
+void hub_arm_inject(void);
+
 // What the listening mode has heard: the radio addresses of the flap and of the hubs, newest
 // state. Returns how many entries were copied into out (at most max).
 int hub_heard(listen_peer_t *out, int max);

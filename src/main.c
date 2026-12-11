@@ -83,6 +83,22 @@ static capture_t capture;            // guarded by heard_mux, like the rest of l
 static uint8_t capture_session[2];   // session of the last report heard, while listening
 static bool capture_session_valid;   // guarded by heard_mux
 
+// Active listening (hub_arm_inject): a short window during which the flap's own check-in, which
+// every hub shares, is answered like outside listening mode, if something was queued meanwhile.
+#define INJECT_WINDOW_US (20 * 1000000LL)
+static volatile int64_t inject_until_us;
+
+void hub_arm_inject(void)
+{
+    inject_until_us = esp_timer_get_time() + INJECT_WINDOW_US;
+}
+
+static bool inject_active(void)
+{
+    int64_t until = inject_until_us;
+    return until != 0 && esp_timer_get_time() < until;
+}
+
 static volatile bool dev_online;
 static volatile int64_t last_beacon_us;
 
@@ -450,7 +466,7 @@ bool hub_queue_record(const uint8_t *frame, size_t n, bool background)
 {
     if (n > sizeof cmd_buf) return false;
     taskENTER_CRITICAL(&cmd_mux);
-    bool free = !listening && (cmd_retries == 0 || cmd_background);
+    bool free = (!listening || inject_active()) && (cmd_retries == 0 || cmd_background);
     if (free) {
         memcpy(cmd_buf, frame, n);
         cmd_len = (int)n;
@@ -466,7 +482,7 @@ bool hub_queue_record(const uint8_t *frame, size_t n, bool background)
 
 static void hub_tx(uint8_t type, bool ack, const uint8_t *dst, const uint8_t *pl, int n)
 {
-    if (listening) return;
+    if (listening && !inject_active()) return;
     static uint8_t txb[4][128];
     static unsigned txi;
     uint8_t *f = txb[txi++ & 3];
@@ -657,6 +673,31 @@ static void listen_frame(const rxf_t *r)
     if (f.report) {
         check_session(f.payload, (int)f.len);
         bridge_on_frame(f.payload, (int)f.len);
+    }
+    // hub_arm_inject: the flap's own check-in is shared by every hub, so answering this one
+    // with whatever is queued does not take it over -- unlike leaving listening mode, which
+    // answers every one of them until a command is queued, racing the other hub meanwhile
+    if (inject_active() && f.from == LISTEN_FLAP && f.payload[0] == 0x08 && f.len > 2) {
+        uint8_t txpkt[64];
+        int txlen = 0;
+        bool background = false;
+        taskENTER_CRITICAL(&cmd_mux);
+        if (cmd_retries > 0 && cmd_len > 0) {
+            txlen = cmd_len;
+            memcpy(txpkt, cmd_buf, txlen);
+            background = cmd_background;
+            cmd_retries = 0;       // one answer per arming: no automatic retry while listening
+            cmd_waiting_ack = false;
+        }
+        taskEXIT_CRITICAL(&cmd_mux);
+        if (txlen > 0) {
+            txpkt[1] = hub_txseq++;
+            hub_tx(1, true, f.src, txpkt, txlen);
+            hub_log("txcmd ", txpkt, txlen);
+            capture_note("txcmd ", txpkt, (size_t)txlen);
+            if (!background) bridge_on_tx(false);
+            inject_until_us = 0;    // sent: done, back to purely listening
+        }
     }
 }
 

@@ -2139,6 +2139,9 @@ static void note_chip(flap_t *f, const flap_passage_t *p)
         }
         memset(entry, 0, sizeof *entry);
         memcpy(entry->chip, p->chip, FLAP_CHIP_LEN);
+        memcpy(entry->code, p->code, 2);
+    } else if (memcmp(entry->code, p->code, 2)) {
+        entry->code_varies = true;
     }
     if (entry->count < UINT16_MAX) entry->count++;
     entry->last = p->id;
@@ -2200,6 +2203,67 @@ static const flap_seen_t *discover_blank(const flap_t *f, unsigned pos)
     return best;
 }
 
+// The direction bytes of a record without a chip are always the same (REC_NO_CHIP in its
+// low byte, 02 02 in the clear), while a pet's change with each way it goes. Both are
+// encrypted with the same key, so XORed together they give the pet's way in the clear, and
+// its chip number. With a single pet the frequencies cannot tell the record without a chip
+// (it follows each passage of that pet, so both values are as frequent): the value whose
+// direction bytes have stayed the same while those of another value changed, and which turns
+// that one into a microchip number going out or coming in, is the one without a chip.
+#define BLANK_WAY 0x0202
+static bool pet_way(unsigned way)
+{
+    return way == REC_WENT_OUT || way == REC_CAME_IN || way == REC_STAYED_IN || way == REC_STAYED_OUT;
+}
+
+// Whether v behaves as the record without a chip of its position: seen twice or more with
+// the same direction bytes, while another value, which it turns into a microchip number
+// going one way or another, came with different ones.
+static bool blank_confirmed(const flap_t *f, unsigned pos, const flap_seen_t *v)
+{
+    if (v->count < 2 || v->code_varies) return false;
+    for (int j = 0; j < FLAP_SEEN_CHIPS; j++) {
+        const flap_seen_t *w = &f->seen[pos][j];
+        if (w == v || !w->count || !w->code_varies) continue;
+        uint8_t number[FLAP_CHIP_LEN];
+        for (int k = 0; k < FLAP_CHIP_LEN; k++) number[k] = w->chip[k] ^ v->chip[k];
+        unsigned way = (unsigned)((w->code[0] ^ v->code[0]) << 8 | (w->code[1] ^ v->code[1])) ^ BLANK_WAY;
+        if (plausible_microchip(f, number) && pet_way(way)) return true;
+    }
+    return false;
+}
+
+static const flap_seen_t *blank_by_direction(const flap_t *f, unsigned pos)
+{
+    for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
+        if (blank_confirmed(f, pos, &f->seen[pos][i])) return &f->seen[pos][i];
+    }
+    return NULL;
+}
+
+// Once the record without a chip of a position is known, its direction bytes are the key of
+// the direction bytes there too: the passages of that position are read without being told.
+// Returns true if the calibration has just been set.
+static bool calibrate_from_blank(flap_t *f, const flap_passage_t *p)
+{
+    const flap_chip_key_t *k = &f->st.chip_key;
+    const flap_calib_t *c = &f->st.calib;
+    unsigned pos = p->pos;
+    if (memcmp(k->hdr, p->hdr, 2) || !(k->known & BIT_(pos)) || memcmp(f->seen_hdr, p->hdr, 2)) return false;
+    if (!memcmp(c->hdr, p->hdr, 2) && (c->out_known & BIT_(pos))) return false;
+    for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
+        const flap_seen_t *v = &f->seen[pos][i];
+        if (memcmp(v->chip, k->key[pos], FLAP_CHIP_LEN) || !blank_confirmed(f, pos, v)) continue;
+        flap_calib_t *cal = calib_for(f, p);
+        cal->out[pos][0] = v->code[0] ^ (uint8_t)(BLANK_WAY >> 8);
+        cal->out[pos][1] = v->code[1] ^ (uint8_t)BLANK_WAY;
+        cal->out_known |= (uint8_t)BIT_(pos);
+        flog(f, "Directions of record %u read from the record without a chip", pos + 1u);
+        return true;
+    }
+    return false;
+}
+
 // Sets the key of the chip bytes of a position, forgetting those of another session.
 // Returns true if it has just changed.
 static bool set_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos, const uint8_t key[FLAP_CHIP_LEN])
@@ -2224,6 +2288,10 @@ static bool set_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos, const uint
 // has just changed.
 static bool learn_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos)
 {
+    // the direction bytes tell the record without a chip for sure, where the frequencies
+    // and the configured numbers cannot (one pet: both values as frequent, both explained)
+    const flap_seen_t *sure = blank_by_direction(f, pos);
+    if (sure) return set_chip_key(f, hdr, pos, sure->chip);
     const flap_seen_t *best = NULL;
     int best_score = 0;
     for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
@@ -2241,7 +2309,7 @@ static bool learn_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos)
     bool known = !memcmp(k->hdr, hdr, 2) && (k->known & BIT_(pos));
     if (!best) {
         // no configured number appears: look for the value that makes the others look like chips
-        if (known || !(best = discover_blank(f, pos))) return false;
+        if (known || !((best = discover_blank(f, pos)) || (best = blank_by_direction(f, pos)))) return false;
     } else if (known) {
         if (!memcmp(k->key[pos], best->chip, FLAP_CHIP_LEN)) return false;
         // a key is only replaced by one explaining more, or as much with a more frequent value
@@ -2354,6 +2422,7 @@ static void handle_long_report(flap_t *f, const uint8_t *b, size_t n, flap_time_
         bool learnt;
         if (first_way < 0) {
             learnt = learn_chip_key(f, p->hdr, pos);
+            learnt = calibrate_from_blank(f, p) || learnt;
         } else if (!pos) {
             learnt = (way & 0xff) == REC_NO_CHIP && set_chip_key(f, p->hdr, pos, p->chip);
         } else {

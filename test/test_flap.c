@@ -1080,6 +1080,83 @@ static void test_chip_key_recovers_from_an_unusual_order(void)
     CHECK(flap_passage_slot(&f, newest(&f)) == 1);
 }
 
+// One pet only: it and the record without a chip come as often as each other, so only their
+// direction bytes tell them apart: those of the record without a chip never change.
+static void single_pet(flap_t *f, int event, int way, int64_t ms)
+{
+    const record_t pet = { event, MAKER, way >> 8, way & 0xff };
+    const record_t blank = { event + 1, BLANK, 0x02, 0x02 };
+    send_long(f, &pet, 1, at(14, 0, (int)(ms / 1000) % 60), ms);
+    send_long(f, &blank, 1, at(14, 0, (int)(ms / 1000 + 10) % 60), ms + 10000);
+}
+
+static void test_single_pet_tells_the_record_without_chip_by_its_direction(void)
+{
+    flap_t f = make(false, false);
+    other_session = false;
+    single_pet(&f, 1, REC_CAME_IN, 0);
+    CHECK(!f.st.chip_key.known);            // one way only: either value could be the pet
+    single_pet(&f, 3, REC_CAME_IN, 60000);
+    CHECK(!f.st.chip_key.known);
+    single_pet(&f, 5, REC_WENT_OUT, 120000);
+    CHECK(f.st.chip_key.known == 1 && (f.st.calib.out_known & 1));
+    // the passages already received read right, those of the pet and the blank ones
+    CHECK(flap_passage_dir(&f, &f.passages[0]) == FLAP_DIR_IN);
+    CHECK(flap_passage_dir(&f, &f.passages[4]) == FLAP_DIR_OUT);
+    CHECK(flap_passage_slot(&f, &f.passages[5]) == FLAP_NOT_A_PET);
+    check_number(&f, &f.passages[4], "985000000000003");
+
+    // the pet is offered, named, then followed without being told any direction
+    uint8_t chips[4][FLAP_CHIP_LEN];
+    CHECK(flap_new_chips(&f, chips, 4) == 1);
+    int slot = flap_add_pet(&f, chips[0], "Barry");
+    CHECK(slot >= 1);
+    spy.events = 0;
+    single_pet(&f, 7, REC_CAME_IN, 180000);
+    CHECK(spy.events == 1 && f.st.location[slot - 1] == FLAP_LOC_INSIDE);
+    single_pet(&f, 9, REC_WENT_OUT, 240000);
+    CHECK(spy.events == 2 && f.st.location[slot - 1] == FLAP_LOC_OUTSIDE);
+    single_pet(&f, 11, REC_STAYED_IN, 300000);      // looked out: stays where it is
+    CHECK(f.st.location[slot - 1] == FLAP_LOC_OUTSIDE || f.st.location[slot - 1] == FLAP_LOC_INSIDE);
+    CHECK(flap_passage_dir(&f, &f.passages[10]) == FLAP_DIR_STAYED_IN);
+
+    // two values whose direction bytes both change are not taken for a blank
+    flap_t g = make(false, false);
+    const record_t a1 = { 1, MAKER, 0x01, 0x01 }, a2 = { 2, MAKER, 0x00, 0x00 };
+    const record_t b1 = { 3, FELIX, 0x00, 0x00 }, b2 = { 4, FELIX, 0x01, 0x01 };
+    send_long(&g, &a1, 1, at(14, 0, 1), 0);
+    send_long(&g, &b1, 1, at(14, 0, 2), 1000);
+    send_long(&g, &a2, 1, at(14, 0, 3), 2000);
+    send_long(&g, &b2, 1, at(14, 0, 4), 3000);
+    CHECK(!g.st.calib.out_known);
+}
+
+// Captured from a flap with one cat (2026-12-13/14, session c93f): each passage is a report
+// of the cat followed ten seconds later by one without a chip. Seen on camera: in, out, in.
+static void test_single_cat_capture(void)
+{
+    static const char *const reports[] = {
+        "0107c93fe0b45311deaf8234cf58cdc24cc7f18aaf9b5eae22ac8dcfbc397eccab1d93e8a3f8",
+        "010bc93fe0b45311dea0823bcf58cdc24cc7f139b4535ead2195d4bae87b90cdab1d93e8a374",
+        "0171c93fe0b45311dea182c2d058cdc24cc7f1e84a7d5eaf23ac8dcfbc397eccad1d93e8a378",
+        "0176c93fe0b45311dea282c9d058cdc24cc7f183b2535ead2195d4bae87b90cdad1d93e8a321",
+        "014ec93fe0b45311dea382d1bb5fcdc24cc7f100a7d55eae22ac8dcfbc397eccac1d93e8a3a9",
+        "0152c93fe0b45311dea482dbbb5fcdc24cc7f1208b535ead2195d4bae87b90cdac1d93e8a3c2",
+    };
+    flap_t f = make(false, false);
+    for (int i = 0; i < 6; i++) {
+        uint8_t b[38];
+        for (int j = 0; j < 38; j++) sscanf(reports[i] + 2 * j, "%2hhx", &b[j]);
+        flap_handle_frame(&f, b, sizeof b, at(22, 36, i), 1000000 * (i + 1));
+    }
+    CHECK(f.st.chip_key.known == 1 && (f.st.calib.out_known & 1));
+    CHECK(flap_passage_dir(&f, &f.passages[0]) == FLAP_DIR_IN);
+    CHECK(flap_passage_dir(&f, &f.passages[2]) == FLAP_DIR_OUT);
+    CHECK(flap_passage_dir(&f, &f.passages[4]) == FLAP_DIR_IN);
+    CHECK(flap_passage_slot(&f, &f.passages[1]) == FLAP_NOT_A_PET);
+    check_number(&f, &f.passages[0], "953010006911289");
+}
+
 static void test_chip_key_moves_the_pets_seen_just_before(void)
 {
     flap_t f = make_numbered();
@@ -2515,6 +2592,8 @@ int main(void)
     test_chips_recognised_by_number();
     test_chip_key_needs_the_record_without_chip();
     test_chip_key_recovers_from_an_unusual_order();
+    test_single_pet_tells_the_record_without_chip_by_its_direction();
+    test_single_cat_capture();
     test_chip_key_moves_the_pets_seen_just_before();
     test_chip_key_follows_the_session_and_survives_reboots();
     test_countries_and_chip_lists();

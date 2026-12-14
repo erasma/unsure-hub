@@ -158,6 +158,8 @@ typedef struct {
     uint8_t chip[FLAP_CHIP_LEN];    // as received
     uint16_t count;                 // 0 = free entry
     uint32_t last;                  // id of the latest passage with this value
+    uint8_t code[2];                // direction bytes as first received with this value
+    bool code_varies;               // other direction bytes came with it since
 } flap_seen_t;
 
 // Where the flap keeps a chip and its access, learnt from its settings and its memory

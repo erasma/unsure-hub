@@ -2337,6 +2337,33 @@ static bool learn_second_key(flap_t *f, const flap_passage_t *p, const uint8_t *
     return blank && set_chip_key(f, p->hdr, p->pos, p->chip);
 }
 
+// Without the command key, the same: a second record which is the same after a first
+// one read going out and after one read coming in (with one pet, the first records are
+// all of the same chip) has no chip. Its direction bytes are then the key of the
+// directions of its position, as for the first record (calibrate_from_blank).
+static bool learn_second_blank(flap_t *f, const flap_passage_t *p, const uint8_t *b)
+{
+    const flap_calib_t *c = &f->st.calib;
+    const flap_chip_key_t *k = &f->st.chip_key;
+    if (!p->pos || memcmp(c->hdr, p->hdr, 2) || !(c->out_known & 1)) return false;
+    if (!memcmp(k->hdr, p->hdr, 2) && (k->known & BIT_(p->pos))) return false;
+    const uint8_t *r0 = b + LONG_HEADER;
+    unsigned way0 = (unsigned)((r0[17] ^ c->out[0][0]) << 8 | (r0[18] ^ c->out[0][1]));
+    if (way0 != REC_WENT_OUT && way0 != REC_CAME_IN) return false;
+    bool blank = !memcmp(f->pair.hdr, p->hdr, 2) && !memcmp(f->pair.second, p->chip, FLAP_CHIP_LEN) &&
+                 f->pair.way >= 0 && (unsigned)f->pair.way != way0;
+    memcpy(f->pair.hdr, p->hdr, 2);
+    memcpy(f->pair.second, p->chip, FLAP_CHIP_LEN);
+    f->pair.way = (int32_t)way0;
+    if (!blank || !set_chip_key(f, p->hdr, p->pos, p->chip)) return false;
+    flap_calib_t *cal = calib_for(f, p);
+    cal->out[p->pos][0] = p->code[0] ^ (uint8_t)(BLANK_WAY >> 8);
+    cal->out[p->pos][1] = p->code[1] ^ (uint8_t)BLANK_WAY;
+    cal->out_known |= (uint8_t)BIT_(p->pos);
+    flog(f, "Directions of record %u read from the record without a chip", p->pos + 1u);
+    return true;
+}
+
 int flap_new_chips(const flap_t *f, uint8_t out[][FLAP_CHIP_LEN], int max)
 {
     const flap_chip_key_t *k = &f->st.chip_key;
@@ -2422,6 +2449,7 @@ static void handle_long_report(flap_t *f, const uint8_t *b, size_t n, flap_time_
         bool learnt;
         if (first_way < 0) {
             learnt = learn_chip_key(f, p->hdr, pos);
+            learnt = learn_second_blank(f, p, b) || learnt;
             learnt = calibrate_from_blank(f, p) || learnt;
         } else if (!pos) {
             learnt = (way & 0xff) == REC_NO_CHIP && set_chip_key(f, p->hdr, pos, p->chip);

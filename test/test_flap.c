@@ -1180,6 +1180,19 @@ static void test_battery_from_checkin(void)
     down[3] = 0xb2;
     flap_checkin(&f, down, sizeof down, at(11, 41, 5), 16 * 60000 + 5000);  // moved by 3
     CHECK(spy.publishes == 3);
+    // the percentage follows the cells: 5 NiMH cells read 6.20 V at 65 %
+    CHECK(flap_battery_pct(&f) == 100);         // alkaline scale (6.20 V on 4.4..6.0)
+    f.cfg.battery_type = FLAP_BATT_NIMH5;
+    f.st.battery.adc = 0xb6;
+    CHECK(flap_battery_pct(&f) == 65);
+    f.st.battery.adc = 0xa8;                    // 5.89 V
+    CHECK(flap_battery_pct(&f) == 24);
+    f.st.battery.adc = 0x8b;                    // 5.24 V: over-discharged
+    CHECK(flap_battery_pct(&f) == 0);
+    f.cfg.battery_type = FLAP_BATT_NIMH4;
+    f.st.battery.adc = 0x8b;                    // 5.24 V on 4 cells: 1.31 V each
+    CHECK(flap_battery_pct(&f) > 85 && flap_battery_pct(&f) < 100);
+    f.cfg.battery_type = FLAP_BATT_ALKALINE;
     // a battery in mV from a report wins for 3 hours
     f.checkin.mv_ms = 17 * 60000;
     f.st.battery_mv = 6100;

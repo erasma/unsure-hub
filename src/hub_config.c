@@ -25,6 +25,7 @@ void cfg_save(void)
 #undef SAVE
     nvs_set_u16(h, "mqp", g_cfg.mqtt_port);
     nvs_set_u8(h, "toggle", g_cfg.toggle_on_in);
+    nvs_set_u8(h, "batt", g_cfg.battery_type);
     nvs_set_u8(h, "listen", g_cfg.listen);
     nvs_set_blob(h, "mac", g_cfg.hub_mac, 8);
     nvs_commit(h);
@@ -56,6 +57,7 @@ void cfg_load(void)
         if (nvs_get_u16(h, "mqp", &p) == ESP_OK && p > 0) g_cfg.mqtt_port = p;
         uint8_t t = 0;
         if (nvs_get_u8(h, "toggle", &t) == ESP_OK) g_cfg.toggle_on_in = t != 0;
+        if (nvs_get_u8(h, "batt", &t) == ESP_OK && t < HUB_BATT_TYPES) g_cfg.battery_type = t;
         if (nvs_get_u8(h, "listen", &t) == ESP_OK) g_cfg.listen = t != 0;
         l = 8; nvs_get_blob(h, "mac", g_cfg.hub_mac, &l);
         nvs_close(h);

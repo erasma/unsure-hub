@@ -26,6 +26,7 @@ typedef struct {
     char chips[200];            // chip numbers by slot, "1:250268500000001"
     char ignored[136];          // chips of forgotten pets, "250268500000001,0a1b2c3d4e"
     bool toggle_on_in;
+    uint8_t battery_type;       // HUB_BATT_*: the cells in the flap, for the battery percentage
     char cf_lock[6];            // curfew times, "HH:MM"
     char cf_unlock[6];
     char cf_more[40];           // other windows of the curfew of the hub, "HH:MM-HH:MM,,HH:MM-HH:MM"
@@ -37,6 +38,8 @@ typedef struct {
     // Listening mode (status page): the flap talks to another hub, nothing is sent
     bool listen;
 } hub_cfg_t;
+
+enum { HUB_BATT_ALKALINE, HUB_BATT_NIMH4, HUB_BATT_NIMH5, HUB_BATT_TYPES };
 
 extern hub_cfg_t g_cfg;
 

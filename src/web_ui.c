@@ -529,6 +529,9 @@ static esp_err_t config_get(httpd_req_t *r)
         { "MQPRE", c->mqtt_prefix },
         { "MQDIS", c->disc_prefix },
         { "TOGGLE_CHECKED", c->toggle_on_in ? "checked" : "" },
+        { "BATT0", c->battery_type == HUB_BATT_ALKALINE ? "selected" : "" },
+        { "BATT1", c->battery_type == HUB_BATT_NIMH4 ? "selected" : "" },
+        { "BATT2", c->battery_type == HUB_BATT_NIMH5 ? "selected" : "" },
         { "TZ", c->tz },
         { "NTP", c->ntp },
         { "OTA_HINT", secret_hint(c->ota_pass[0]) },
@@ -629,6 +632,11 @@ static const char *parse_config(const char *body, hub_cfg_t *n)
     GET("mqdis", disc_prefix);
     char toggle[4];
     n->toggle_on_in = form_get(body, "toggle", toggle, sizeof toggle, &too_long);
+    char batt[4] = "";
+    if (form_get(body, "batt", batt, sizeof batt, &too_long)) {
+        long b = strtol(batt, NULL, 10);
+        n->battery_type = b >= 0 && b < HUB_BATT_TYPES ? (uint8_t)b : HUB_BATT_ALKALINE;
+    }
     GET("tz", tz);
     GET("ntp", ntp);
     GET_SECRET("ota", ota_pass);

@@ -1153,6 +1153,7 @@ void bridge_start(void)
 
     static flap_cfg_t cfg;
     cfg.toggle_on_in = g_cfg.toggle_on_in;
+    cfg.battery_type = g_cfg.battery_type;
     cfg.home_country = flap_country_number(g_cfg.country);
     if (!flap_parse_pets(g_cfg.pets, cfg.pets)) ESP_LOGW(TAG, "invalid pet list '%s'", g_cfg.pets);
     if (!flap_parse_chips(g_cfg.chips, &cfg)) ESP_LOGW(TAG, "invalid chip list '%s'", g_cfg.chips);

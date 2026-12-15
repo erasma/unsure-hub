@@ -216,9 +216,29 @@ double flap_battery_volts(const flap_t *f)
 
 int flap_battery_pct(const flap_t *f)
 {
-    // 4.4 V = 0 %, 6.0 V = 100 %
-    double pct = nearbyint((flap_battery_volts(f) - 4.4) / 1.6 * 100.0);
-    return pct < 0 ? 0 : pct > 100 ? 100 : (int)pct;
+    double v = flap_battery_volts(f);
+    // NiMH cells stay near 1.2 V for most of their charge, then drop quickly: per cell,
+    // 1.35 V = 100 % ... 1.10 V = 0 % (lower over-discharges them), linear between the points
+    static const double NIMH[][2] = {
+        { 1.10, 0 }, { 1.12, 10 }, { 1.18, 25 }, { 1.21, 45 }, { 1.24, 65 }, { 1.28, 85 }, { 1.35, 100 },
+    };
+    int cells = f->cfg.battery_type == FLAP_BATT_NIMH5 ? 5 : f->cfg.battery_type == FLAP_BATT_NIMH4 ? 4 : 0;
+    if (!cells) {
+        // alkaline: 4.4 V = 0 %, 6.0 V = 100 %
+        double pct = nearbyint((v - 4.4) / 1.6 * 100.0);
+        return pct < 0 ? 0 : pct > 100 ? 100 : (int)pct;
+    }
+    double cell = v / cells;
+    const int points = (int)(sizeof NIMH / sizeof NIMH[0]);
+    if (cell <= NIMH[0][0]) return 0;
+    for (int i = 1; i < points; i++) {
+        if (cell <= NIMH[i][0]) {
+            double pct = NIMH[i - 1][1] + (NIMH[i][1] - NIMH[i - 1][1]) * (cell - NIMH[i - 1][0]) /
+                         (NIMH[i][0] - NIMH[i - 1][0]);
+            return (int)nearbyint(pct);
+        }
+    }
+    return 100;
 }
 
 bool flap_parse_hhmm(const char *s, uint16_t *minutes)

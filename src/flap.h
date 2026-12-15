@@ -83,6 +83,7 @@ typedef enum {
 typedef struct {
     char pets[FLAP_MAX_PETS][FLAP_NAME_LEN];    // index = pet slot - 1, "" = not configured
     bool toggle_on_in;
+    uint8_t battery_type;                       // FLAP_BATT_*, for flap_battery_pct
     uint16_t fallback_lock_min;                 // curfew times, minutes after midnight
     uint16_t fallback_unlock_min;               // (flap_set_curfew_times)
     struct {                                    // more windows, like the four of the official hub:
@@ -95,6 +96,9 @@ typedef struct {
     uint8_t ignored[FLAP_MAX_IGNORED][FLAP_CHIP_LEN];   // chips of forgotten pets, oldest first
     uint8_t ignored_count;
 } flap_cfg_t;
+
+// The cells in the flap (flap_cfg_t.battery_type), the same values as HUB_BATT_*.
+enum { FLAP_BATT_ALKALINE, FLAP_BATT_NIMH4, FLAP_BATT_NIMH5 };
 
 // Local wall-clock time. valid = false until the clock is synchronised.
 typedef struct {

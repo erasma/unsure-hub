@@ -2554,6 +2554,115 @@ static bool hear_battery(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, i
     return true;
 }
 
+// ---- Experimental: the command key of a flap using records from its own reports ----
+// Step 1, logged only: nothing is sent. Every byte of a report from byte 4 on is XORed with
+// the keystream of the session, the same at a given offset in the commands, so bytes whose
+// value in the clear is known give the key there:
+//   4      the length (n - 2), in every report
+//   6..8   a long report's first record: its length 0x1e, its type 0x13, a zero
+//   11..14 its time, written 0 to 12 s before it is heard: the keys these delays give, kept
+//          while each new record gives them too, narrow down to a few (the seconds' low bits)
+//   15..19 the record 0x09 a flap writes when a session starts, data 0b f4 01 00 00 (kayl669's
+//          notes; checked: it makes bytes 15 and 18 of every passage record zero)
+//   23..31 the record without a chip: direction 02 02 (the calibration), chip and type zero
+// A request for the memory of the flap (rec_build_list_request) then only misses byte 9's
+// high nibble and byte 10, which only change its number and the seconds of its time.
+static const struct {
+    uint8_t hdr[2], k15_19[5];
+} KS_SEEDS[] = {
+    // session c93f, from its record 0x09 of 2026-12-13 21:03:25, heard before this code existed
+    { { 0xc9, 0x3f }, { 0xc2, 0x30, 0xd5, 0xf1, 0x68 } },
+};
+
+static void ks_set(flap_t *f, unsigned i, uint8_t v)
+{
+    f->ks.k[i] = v;
+    f->ks.known |= 1u << i;
+}
+
+static void ks_report(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
+{
+    if (n < 19 || n > 127 || b[0] != 0x01) return;
+    if (memcmp(f->ks.hdr, b + 2, 2)) {
+        memset(&f->ks, 0, sizeof f->ks);
+        memcpy(f->ks.hdr, b + 2, 2);
+        for (size_t s = 0; s < sizeof KS_SEEDS / sizeof KS_SEEDS[0]; s++) {
+            if (memcmp(KS_SEEDS[s].hdr, b + 2, 2)) continue;
+            for (unsigned i = 0; i < 5; i++) ks_set(f, 15 + i, KS_SEEDS[s].k15_19[i]);
+        }
+    }
+    f->ks.raw5 = b[5];
+    ks_set(f, 4, b[4] ^ (uint8_t)(n - 2));
+    bool long_report = n >= LONG_HEADER + LONG_RECORD + 1 && (n - LONG_HEADER - 1) % LONG_RECORD == 0;
+    if (long_report) {
+        ks_set(f, 6, b[6] ^ 0x1e);
+        ks_set(f, 7, b[7] ^ 0x13);
+        ks_set(f, 8, b[8]);
+        if (t.valid) {
+            uint32_t mine[13];
+            for (unsigned d = 0; d < 13; d++) {
+                uint8_t tp[4];
+                rec_pack_time(t.utc - d, tp);
+                mine[d] = (uint32_t)(b[11] ^ tp[0]) | (uint32_t)(b[12] ^ tp[1]) << 8 |
+                          (uint32_t)(b[13] ^ tp[2]) << 16 | (uint32_t)(b[14] ^ tp[3]) << 24;
+            }
+            unsigned kept = 0;
+            for (unsigned i = 0; i < f->ks.tkeys; i++) {
+                for (unsigned d = 0; d < 13; d++) {
+                    if (f->ks.tkey[i] == mine[d]) {
+                        f->ks.tkey[kept++] = mine[d];
+                        break;
+                    }
+                }
+            }
+            if (!kept) {    // first record, or heard late (a retransmission): start again
+                memcpy(f->ks.tkey, mine, sizeof mine);
+                kept = 13;
+            }
+            f->ks.tkeys = (uint8_t)kept;
+            // the latest written of the candidates left (the smallest delay)
+            uint32_t k = f->ks.tkey[0];
+            for (unsigned i = 0; i < 4; i++) ks_set(f, 11 + i, (uint8_t)(k >> (8 * i)));
+        }
+        const flap_chip_key_t *k = &f->st.chip_key;
+        const flap_calib_t *c = &f->st.calib;
+        if (!memcmp(k->hdr, b + 2, 2) && (k->known & 1) && !memcmp(c->hdr, b + 2, 2) && (c->out_known & 1)) {
+            ks_set(f, 23, c->out[0][0]);
+            ks_set(f, 24, c->out[0][1]);
+            for (unsigned i = 0; i < FLAP_CHIP_LEN; i++) ks_set(f, 25 + i, k->key[0][i]);
+            if (!memcmp(b + 25, k->key[0], FLAP_CHIP_LEN)) ks_set(f, 31, b[31]);
+        }
+    } else if (n == 21 && (f->ks.known & (1u << 6 | 1u << 7)) == (1u << 6 | 1u << 7) &&
+               (b[6] ^ f->ks.k[6]) == 0x0d && (b[7] ^ f->ks.k[7]) == 0x09) {
+        static const uint8_t data[5] = { 0x0b, 0xf4, 0x01, 0x00, 0x00 };
+        for (unsigned i = 0; i < 5; i++) ks_set(f, 15 + i, b[15 + i] ^ data[i]);
+        flog(f, "KEYSEARCH record 0x09 heard: key bytes 15..19 from it");
+    }
+    char line[sizeof f->ks.shown];
+    size_t len = (size_t)snprintf(line, sizeof line, "KEYSEARCH %02x%02x t%u k4..31", b[2], b[3], f->ks.tkeys);
+    for (unsigned i = 4; i < 32 && len + 3 < sizeof line; i++) {
+        if (i == 5) continue;
+        len += (size_t)snprintf(line + len, sizeof line - len, (f->ks.known >> i) & 1 ? " %02x" : " ??", f->ks.k[i]);
+    }
+    if (strcmp(line, f->ks.shown)) {
+        // the seconds move with each report: log the key once its other bytes change
+        strlcpy(f->ks.shown, line, sizeof f->ks.shown);
+        flog(f, "%s", line);
+    }
+    // what step 2 would send: a request for the memory, with k9 and k10 as 0
+    const uint32_t need = 1u << 4 | 1u << 6 | 1u << 7 | 1u << 8 | 0xfu << 11 | 0x7u << 15;
+    if ((f->ks.known & need) == need && long_report) {
+        rec_key_t key = { .valid = 1, .raw5 = f->ks.raw5 };
+        memcpy(key.hdr, f->ks.hdr, 2);
+        for (unsigned i = 4; i < REC_KEY_LEN; i++) key.k[i] = (f->ks.known >> i) & 1 ? f->ks.k[i] : 0;
+        uint8_t req[REC_REQUEST_LEN];
+        rec_build_list_request(&key, 0x0100, t.utc, req);
+        char hex[2 * REC_REQUEST_LEN + 1];
+        for (unsigned i = 0; i < REC_REQUEST_LEN; i++) snprintf(hex + 2 * i, 3, "%02x", req[i]);
+        flog(f, "KEYSEARCH would send %s (+ 256 values of byte 17)", hex);
+    }
+}
+
 void flap_checkin(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms)
 {
     if (n < 6 || b[0] != 0x08) return;
@@ -2580,6 +2689,7 @@ void flap_checkin(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t 
 void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms)
 {
     if (n < 12 || n > 127 || b[0] != 0x01) return;
+    ks_report(f, b, n, t);
     flap_session_t *s = learn_key(f, b, n, t);
     if (f->probe.pending) probe_report(f, b, n, now_ms);
     if (list_report(f, b, n, now_ms, t)) return;

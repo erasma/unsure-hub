@@ -319,6 +319,15 @@ typedef struct {
         int64_t flap_utc;       // 0 until one was read
         int64_t heard_utc;      // the time of the hub when it heard that report
     } record_clock;
+    struct {                    // command key worked out from the reports (keysearch, logged only)
+        uint8_t hdr[2];
+        uint8_t k[32];
+        uint32_t known;         // bit i = k[i] known
+        uint8_t raw5;
+        uint32_t tkey[13];      // candidates for key bytes 11..14 (the time of the records)
+        uint8_t tkeys;
+        char shown[112];        // the line last logged
+    } ks;
     struct {                    // battery read from the check-ins (flap_checkin)
         int64_t mv_ms;          // when a report last gave the battery in mV, 0 = never
         int64_t published_ms;   // when the check-ins last published it

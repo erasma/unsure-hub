@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __func__, __LINE__, #c); exit(1); } } while (0)
@@ -1157,6 +1158,33 @@ static void test_single_pet_second_record(void)
     send_long(&f, in_out, 2, at(14, 5, 0), 300000);
     CHECK(spy.events == 2 && f.st.location[slot - 1] == FLAP_LOC_OUTSIDE);
     CHECK(flap_passage_slot(&f, newest(&f)) == slot && flap_passage_dir(&f, newest(&f)) == FLAP_DIR_OUT);
+}
+
+// The battery of a flap using records, from its check-ins (captured: 08b100b60b19..., 6.20 V)
+static void test_battery_from_checkin(void)
+{
+    flap_t f = make(false, false);
+    const uint8_t checkin[] = { 0x08, 0xb1, 0x00, 0xb6, 0x0b, 0x19, 0x00, 0x2a, 0xcd, 0xff };
+    spy.publishes = 0;
+    flap_checkin(&f, checkin, sizeof checkin, at(11, 25, 0), 1000);
+    CHECK(f.st.battery.valid && f.st.battery.adc == 0xb6 && spy.publishes == 1);
+    CHECK(fabs(flap_battery_volts(&f) - 6.20) < 0.001 && !strcmp(f.st.battery.clock, "11:25"));
+    flap_checkin(&f, checkin, sizeof checkin, at(11, 25, 5), 6000);     // same: not again
+    uint8_t down[sizeof checkin];
+    memcpy(down, checkin, sizeof down);
+    down[3] = 0xb5;
+    flap_checkin(&f, down, sizeof down, at(11, 25, 10), 11000);         // jitter: not again
+    CHECK(spy.publishes == 1);
+    flap_checkin(&f, down, sizeof down, at(11, 41, 0), 16 * 60000);    // 15 minutes on
+    CHECK(spy.publishes == 2 && f.st.battery.adc == 0xb5);
+    down[3] = 0xb2;
+    flap_checkin(&f, down, sizeof down, at(11, 41, 5), 16 * 60000 + 5000);  // moved by 3
+    CHECK(spy.publishes == 3);
+    // a battery in mV from a report wins for 3 hours
+    f.checkin.mv_ms = 17 * 60000;
+    f.st.battery_mv = 6100;
+    flap_checkin(&f, checkin, sizeof checkin, at(11, 45, 0), 20 * 60000);
+    CHECK(spy.publishes == 3 && f.st.battery_mv == 6100);
 }
 
 // Captured from a flap with one cat (2026-12-13/14, session c93f): each passage is a report
@@ -2636,6 +2664,7 @@ int main(void)
     test_chip_key_recovers_from_an_unusual_order();
     test_single_pet_tells_the_record_without_chip_by_its_direction();
     test_single_cat_capture();
+    test_battery_from_checkin();
     test_single_pet_second_record();
     test_chip_key_moves_the_pets_seen_just_before();
     test_chip_key_follows_the_session_and_survives_reboots();

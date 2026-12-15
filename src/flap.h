@@ -312,6 +312,11 @@ typedef struct {
         int64_t flap_utc;       // 0 until one was read
         int64_t heard_utc;      // the time of the hub when it heard that report
     } record_clock;
+    struct {                    // battery read from the check-ins (flap_checkin)
+        int64_t mv_ms;          // when a report last gave the battery in mV, 0 = never
+        int64_t published_ms;   // when the check-ins last published it
+        uint8_t published_adc;
+    } checkin;
 } flap_t;
 
 // Whether a stored state of this many bytes can be loaded, that of an earlier firmware
@@ -323,6 +328,10 @@ void flap_init(flap_t *f, const flap_cfg_t *cfg, const flap_ops_t *ops, const fl
 void flap_sync_key(flap_t *f);
 // One application frame (payload starting with 0x01) received from the flap.
 void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms);
+// A check-in of the flap (0x08 ...): its battery ADC (byte 3) and clock (bytes 4, 5) are not
+// encrypted. They give the battery when no report has given it in mV for 3 hours, as a flap
+// using records only reports it with a key; published when it moves or every 15 minutes.
+void flap_checkin(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms);
 void flap_command_progress(flap_t *f, bool acked);
 void flap_request_lock(flap_t *f, int mode, int64_t now_ms);
 // Reports a lock request that cannot be sent at all.

@@ -559,6 +559,7 @@ static void hub_handle(const rxf_t *r)
         int64_t previous = last_beacon_us;
         last_beacon_us = esp_timer_get_time();
         if (!previous || last_beacon_us - previous > RECONNECT_US) bridge_on_connect();
+        bridge_on_checkin(p, n);
         dev_online = true;
         uint8_t txpkt[64];
         int txlen = 0;

@@ -2509,12 +2509,36 @@ static bool hear_battery(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, i
     f->st.battery.valid = true;
     f->st.battery.adc = 0;
     f->st.battery_mv = millivolts;
+    f->checkin.mv_ms = now_ms;
     f->st.battery.clock[0] = '\0';
     format_time(f->st.battery.time, t);
     f->dirty = true;
     flog(f, "BATTERY %.2fV (%d%%)", flap_battery_volts(f), flap_battery_pct(f));
     publish(f, FLAP_PUB_BATTERY, 0);
     return true;
+}
+
+void flap_checkin(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms)
+{
+    if (n < 6 || b[0] != 0x08) return;
+    if (f->checkin.mv_ms && now_ms - f->checkin.mv_ms < 3 * 3600 * 1000LL) return;
+    uint8_t adc = b[3], hr = b[4], mn = b[5];
+    bool first = !f->st.battery.valid || f->st.battery_mv || !f->checkin.published_ms;
+    int moved = abs((int)adc - (int)f->checkin.published_adc);
+    if (!first && moved < 2 && now_ms - f->checkin.published_ms < 15 * 60 * 1000LL) return;
+    f->st.battery.valid = true;
+    f->st.battery.adc = adc;
+    f->st.battery_mv = 0;
+    if (hr < 24 && mn < 60) snprintf(f->st.battery.clock, sizeof f->st.battery.clock, "%02u:%02u", hr, mn);
+    else f->st.battery.clock[0] = '\0';
+    format_time(f->st.battery.time, t);
+    f->checkin.published_ms = now_ms;
+    f->checkin.published_adc = adc;
+    if (first || moved >= 2) {
+        flog(f, "BATTERY %.2fV (%d%%, adc=%u) from the check-in, clock=%s", flap_battery_volts(f),
+             flap_battery_pct(f), adc, f->st.battery.clock);
+    }
+    publish(f, FLAP_PUB_BATTERY, 0);
 }
 
 void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms)

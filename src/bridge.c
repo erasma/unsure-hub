@@ -31,7 +31,7 @@ typedef enum { MSG_FRAME, MSG_TX, MSG_TX_ACK, MSG_REPUBLISH, MSG_SET_LOCK, MSG_R
                MSG_PASSAGE_DIR, MSG_CALIB_RESET, MSG_ADD_PET, MSG_SET_LOCATION,
                MSG_HUB_FRAME, MSG_SET_ACCESS, MSG_SET_CURFEW, MSG_CURFEW_TIMES, MSG_CONNECTED,
                MSG_READ_CHIPS, MSG_SET_TIME, MSG_REMOVE_CHIP, MSG_CURFEW_EXTRA, MSG_CURFEW_WINDOW, MSG_REQUEST_STATE,
-               MSG_SOLVE_FURTHER, MSG_CLEAR_CURFEW_MEMORY } msg_type_t;
+               MSG_SOLVE_FURTHER, MSG_CLEAR_CURFEW_MEMORY, MSG_CHECKIN } msg_type_t;
 
 typedef struct {
     uint8_t type;
@@ -707,6 +707,11 @@ void bridge_on_hub_frame(const uint8_t *p, int n)
     if (n > 0 && n <= 127) post(MSG_HUB_FRAME, p, (size_t)n);
 }
 
+void bridge_on_checkin(const uint8_t *p, int n)
+{
+    if (n > 0 && n <= 127) post(MSG_CHECKIN, p, (size_t)n);
+}
+
 void bridge_on_tx(bool acked)
 {
     post(acked ? MSG_TX_ACK : MSG_TX, NULL, 0);
@@ -996,6 +1001,9 @@ static void bridge_task(void *arg)
                 break;
             case MSG_HUB_FRAME:
                 flap_hear_command(&s_flap, m.data, m.len, flap_now());
+                break;
+            case MSG_CHECKIN:
+                flap_checkin(&s_flap, m.data, m.len, flap_now(), now_ms());
                 break;
             case MSG_SET_ACCESS:
                 if (hub_listening()) {

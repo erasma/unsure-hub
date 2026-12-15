@@ -2214,7 +2214,7 @@ static const flap_seen_t *discover_blank(const flap_t *f, unsigned pos)
     int best_score = 0;
     for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
         const flap_seen_t *v = &f->seen[pos][i];
-        int score = v->count ? discovery_score(f, pos, v) : 0;
+        int score = v->count && !v->code_varies ? discovery_score(f, pos, v) : 0;
         if (score && (!best || score > best_score || (score == best_score && v->count > best->count))) {
             best = v;
             best_score = score;
@@ -2286,20 +2286,33 @@ static bool calibrate_from_blank(flap_t *f, const flap_passage_t *p)
 
 // Sets the key of the chip bytes of a position, forgetting those of another session.
 // Returns true if it has just changed.
-static bool set_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos, const uint8_t key[FLAP_CHIP_LEN])
+static bool set_chip_key_as(flap_t *f, const uint8_t *hdr, unsigned pos, const uint8_t key[FLAP_CHIP_LEN],
+                            bool sure)
 {
     flap_chip_key_t *k = &f->st.chip_key;
     if (memcmp(k->hdr, hdr, 2)) {
         k->known = 0;
+        f->st.chip_key_sure = 0;
         memcpy(k->hdr, hdr, 2);
     } else if ((k->known & BIT_(pos)) && !memcmp(k->key[pos], key, FLAP_CHIP_LEN)) {
+        if (sure && !(f->st.chip_key_sure & BIT_(pos))) {
+            f->st.chip_key_sure |= (uint8_t)BIT_(pos);
+            f->dirty = true;
+        }
         return false;
     }
     memcpy(k->key[pos], key, FLAP_CHIP_LEN);
     k->known |= BIT_(pos);
+    if (sure) f->st.chip_key_sure |= (uint8_t)BIT_(pos);
+    else f->st.chip_key_sure &= (uint8_t)~BIT_(pos);
     f->dirty = true;
     flog(f, "Chip numbers of record %u can now be read", pos + 1u);
     return true;
+}
+
+static bool set_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos, const uint8_t key[FLAP_CHIP_LEN])
+{
+    return set_chip_key_as(f, hdr, pos, key, false);
 }
 
 // Without a chip the flap sends an empty number, so those bytes are the key of the
@@ -2311,12 +2324,15 @@ static bool learn_chip_key(flap_t *f, const uint8_t *hdr, unsigned pos)
     // the direction bytes tell the record without a chip for sure, where the frequencies
     // and the configured numbers cannot (one pet: both values as frequent, both explained)
     const flap_seen_t *sure = blank_by_direction(f, pos);
-    if (sure) return set_chip_key(f, hdr, pos, sure->chip);
+    if (sure) return set_chip_key_as(f, hdr, pos, sure->chip, true);
+    const flap_chip_key_t *kk = &f->st.chip_key;
+    if (!memcmp(kk->hdr, hdr, 2) && (kk->known & f->st.chip_key_sure & BIT_(pos))) return false;
     const flap_seen_t *best = NULL;
     int best_score = 0;
     for (int i = 0; i < FLAP_SEEN_CHIPS; i++) {
         const flap_seen_t *v = &f->seen[pos][i];
-        int score = v->count ? key_score(f, pos, v->chip) : 0;
+        // the direction bytes of a record without a chip never change: not that one
+        int score = v->count && !v->code_varies ? key_score(f, pos, v->chip) : 0;
         if (!score) continue;
         // "no chip" follows the passages: on a tie it is the most frequent value, or the latest
         if (!best || score > best_score || (score == best_score &&
@@ -2375,7 +2391,7 @@ static bool learn_second_blank(flap_t *f, const flap_passage_t *p, const uint8_t
     memcpy(f->pair.hdr, p->hdr, 2);
     memcpy(f->pair.second, p->chip, FLAP_CHIP_LEN);
     f->pair.way = (int32_t)way0;
-    if (!blank || !set_chip_key(f, p->hdr, p->pos, p->chip)) return false;
+    if (!blank || !set_chip_key_as(f, p->hdr, p->pos, p->chip, true)) return false;
     flap_calib_t *cal = calib_for(f, p);
     cal->out[p->pos][0] = p->code[0] ^ (uint8_t)(BLANK_WAY >> 8);
     cal->out[p->pos][1] = p->code[1] ^ (uint8_t)BLANK_WAY;

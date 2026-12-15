@@ -205,6 +205,9 @@ typedef struct {
     } records;                  // states saved before it existed end here
     uint8_t hub_curfew;         // the hub applies the curfew times to a flap using records
                                 // states saved before it existed end here
+    uint8_t chip_key_sure;      // bit pos set = chip_key.key[pos] was told by the direction bytes
+                                // (blank_by_direction): the frequencies do not replace it;
+                                // within the former padding: no change of the stored size
     uint16_t battery_mv;        // battery of a flap using records, 0 = battery.adc holds it;
                                 // within the former padding: no change of the stored size
 } flap_state_t;

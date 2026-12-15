@@ -1238,6 +1238,31 @@ static void test_single_cat_capture(void)
     }
     CHECK(f.st.chip_key.known == 3 && f.st.calib.out_known == 3);
     CHECK(flap_passage_slot(&f, newest(&f)) == FLAP_NOT_A_PET);
+    CHECK(f.st.chip_key_sure == 3);
+
+    // 2026-12-15, after a restart (what was seen is forgotten, the keys are kept) and with
+    // the cat added: in (69 B, no chip as record 2), out, then the record without a chip.
+    // The cat's value was then the more frequent one in record 1, and replaced the key.
+    uint8_t number[FLAP_CHIP_LEN];
+    CHECK(flap_passage_number(&f, &f.passages[0], number));
+    flap_cfg_t cfg = f.cfg;
+    flap_state_t saved = f.st;
+    flap_t g;
+    flap_init(&g, &cfg, &OPS, &saved);
+    CHECK(flap_add_pet(&g, number, "Barry") >= 1);
+    static const char *const later[] = {
+        "0118c93f87b45311de9c8289405dcdc24cc7f10508e35eae22ac8dcfbc397eccc02293e8a31b5c93efb757771afd3ff828c403b51e32dd978c52aafa7e226393faac146308",
+        "01b0c93fe0b45311de9e82e3a05ccdc24cc7f160ff3e5eaf23ac8dcfbc397eccc22393e8a33d",
+        "01b3c93fe0b45311de9f82e7a05ccdc24cc7f1c0a0535ead2195d4bae87b90cdc22393e8a346",
+    };
+    for (int i = 0; i < 3; i++) {
+        uint8_t b[69];
+        size_t n = strlen(later[i]) / 2;
+        for (size_t j = 0; j < n; j++) sscanf(later[i] + 2 * j, "%2hhx", &b[j]);
+        flap_handle_frame(&g, b, n, at(14 + i, 27, 0), 100000000LL * (i + 1));
+    }
+    CHECK(!memcmp(g.st.chip_key.key[0], saved.chip_key.key[0], FLAP_CHIP_LEN));
+    CHECK(flap_passage_slot(&g, newest(&g)) == FLAP_NOT_A_PET);
 }
 
 static void test_chip_key_moves_the_pets_seen_just_before(void)

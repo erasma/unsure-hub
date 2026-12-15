@@ -1188,3 +1188,16 @@ void bridge_get_status(bridge_status_t *out)
     out->time_valid = local_now(&tm);
     if (out->time_valid) strftime(out->time, sizeof out->time, "%Y-%m-%d %H:%M:%S", &tm);
 }
+
+void bridge_pet_locations(int *inside, int *outside)
+{
+    *inside = *outside = 0;
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int slot = 1; slot <= FLAP_MAX_PETS; slot++) {
+        if (!flap_pet_known(&s_flap, slot)) continue;
+        if (s_flap.st.location[slot - 1] == FLAP_LOC_INSIDE) (*inside)++;
+        else if (s_flap.st.location[slot - 1] == FLAP_LOC_OUTSIDE) (*outside)++;
+    }
+    xSemaphoreGive(s_lock);
+}

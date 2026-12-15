@@ -62,6 +62,9 @@ void bridge_read_chips(void);
 void bridge_solve_further(void);
 
 void bridge_get_status(bridge_status_t *out);
+// How many configured pets are inside and outside (pets whose location is unknown count in
+// neither), for the status LED.
+void bridge_pet_locations(int *inside, int *outside);
 // A passage as published over MQTT and listed by the web page, which both leave out the
 // records without a chip. The caller frees it.
 cJSON *bridge_passage_json(const flap_t *f, const flap_passage_t *p);

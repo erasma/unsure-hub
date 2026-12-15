@@ -723,7 +723,11 @@ static led_state_t link_state(void)
     if (!wifi_up) return LED_NO_WIFI;
     if (listening) return LED_LISTENING;
     int64_t last = last_beacon_us;
-    return last && esp_timer_get_time() - last < 20000000 ? LED_FLAP : LED_SEARCHING;
+    if (!last || esp_timer_get_time() - last >= 20000000) return LED_SEARCHING;
+    // connected: the colour then follows the pets, purple as long as one is outside
+    int inside, outside;
+    bridge_pet_locations(&inside, &outside);
+    return outside ? LED_PETS_OUT : inside ? LED_PETS_IN : LED_FLAP;
 }
 
 static void wd_task(void *a)

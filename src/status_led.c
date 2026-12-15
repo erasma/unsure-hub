@@ -18,12 +18,15 @@ static void led_task(void *arg)
         [LED_SEARCHING] = { 16, 6, 0 },
         [LED_FLAP]      = { 0, 8, 0 },
         [LED_LISTENING] = { 0, 0, 16 },
+        [LED_PETS_IN]   = { 0, 8, 0 },
+        [LED_PETS_OUT]  = { 10, 0, 12 },
     };
     bool lit = false;
     for (;;) {
         led_state_t state = s_state();
         // steady when connected or listening, 1 s blink otherwise
-        lit = state == LED_FLAP || state == LED_LISTENING || !lit;
+        lit = state == LED_FLAP || state == LED_LISTENING || state == LED_PETS_IN ||
+              state == LED_PETS_OUT || !lit;
         const uint8_t *c = COLORS[state];
         // written on every round, which also repairs a corrupted transfer
         led_strip_set_pixel(s_led, 0, lit ? c[0] : 0, lit ? c[1] : 0, lit ? c[2] : 0);

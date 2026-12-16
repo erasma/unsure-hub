@@ -326,12 +326,14 @@ typedef struct {
         uint8_t raw5;
         uint32_t tkey[13];      // candidates for key bytes 11..14 (the time of the records)
         uint8_t tkeys;
-        // step 2: memory requests whose byte 17 runs through 256 values, one per check-in
-        int64_t first_ms;       // when the key first had what the request needs
-        uint16_t tries;         // requests queued (byte 17 XOR tries - 1 for the latest)
-        int64_t queued_ms;      // when the latest one was queued
-        uint16_t number[2];     // numbers of the two latest requests
-        bool done;              // an answer was heard, or all 256 were tried
+        // step 3 (keysearch): memory request, then acknowledgements of the memory records
+        uint8_t state, wait, second;
+        uint16_t tries, guesses, guess, last_number, ack_number;
+        uint16_t req_number[4];     // per candidate of key bytes 11..14
+        uint8_t second_raw[2];      // number bytes of the memory record second in the answer
+        uint16_t guess_from;        // first number tried for it
+        bool ack_due;
+        int64_t first_ms;
         char shown[112];        // the line last logged
     } ks;
     struct {                    // battery read from the check-ins (flap_checkin)

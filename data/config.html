@@ -42,6 +42,25 @@
 
             <button class="btn btn-blue" type="submit">Save configuration</button>
         </form>
+        <div {{BACK_HIDDEN}}>
+            <div class="section-title"><h3>Firmware update</h3></div>
+            <div class="field"><label>Application image (.bin, as flashed at 0x20000). Settings and pets are kept.</label>
+                <input type="file" id="fw" accept=".bin"></div>
+            <button class="btn btn-blue" type="button" id="fw-send">Upload and restart</button>
+            <p id="fw-msg"></p>
+        </div>
+        <script>
+        document.getElementById('fw-send').onclick = async () => {
+            const file = document.getElementById('fw').files[0], msg = document.getElementById('fw-msg');
+            if (!file) { msg.textContent = 'Choose the .bin file first.'; return; }
+            msg.textContent = 'Uploading ' + Math.round(file.size / 1024) + ' kB, do not close this page…';
+            try {
+                const r = await fetch('/update', { method: 'POST', body: file });
+                msg.textContent = await r.text();
+                if (r.ok) setTimeout(() => { location.href = '/'; }, 8000);
+            } catch (e) { msg.textContent = 'Upload failed: ' + e; }
+        };
+        </script>
         <div class="links" {{BACK_HIDDEN}}><a href="/">Back to the status page</a></div>
     </section>
 </main>

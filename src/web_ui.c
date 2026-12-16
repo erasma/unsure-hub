@@ -11,6 +11,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_ota_ops.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -159,6 +160,58 @@ static void restart_soon(void)
 {
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_restart();
+}
+
+// ---- firmware update from the browser ----
+
+// The image (the application .bin) as the raw body of the request, from the configuration
+// page: written to the other application partition, which boots next if it is a firmware of
+// this project. The settings are kept.
+static esp_err_t update_post(httpd_req_t *r)
+{
+    if (!authorized(r) || !same_origin(r)) return ESP_OK;
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    if (!part || r->content_len == 0 || r->content_len > part->size) {
+        httpd_resp_set_status(r, "400 Bad Request");
+        return httpd_resp_sendstr(r, "Not a firmware image of a size that fits");
+    }
+    esp_ota_handle_t h = 0;
+    if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK) {
+        httpd_resp_set_status(r, "500 Internal Server Error");
+        return httpd_resp_sendstr(r, "Cannot start the update");
+    }
+    static char buf[2048];
+    const char *error = NULL;
+    size_t got = 0;
+    int timeouts = 0;
+    while (!error && got < r->content_len) {
+        size_t want = r->content_len - got < sizeof buf ? r->content_len - got : sizeof buf;
+        int n = httpd_req_recv(r, buf, want);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 5) continue;
+        if (n <= 0) error = "Transfer interrupted";
+        else if (esp_ota_write(h, buf, (size_t)n) != ESP_OK) error = "Not a firmware image";
+        else got += (size_t)n;
+    }
+    esp_app_desc_t desc;
+    if (error) {
+        esp_ota_abort(h);
+    } else if (esp_ota_end(h) != ESP_OK) {
+        error = "Invalid firmware image";
+    } else if (esp_ota_get_partition_description(part, &desc) != ESP_OK ||
+               strcmp(desc.project_name, esp_app_get_description()->project_name) != 0) {
+        error = "Firmware of another project";
+    } else if (esp_ota_set_boot_partition(part) != ESP_OK) {
+        error = "Cannot select the new firmware";
+    }
+    if (error) {
+        ESP_LOGW(TAG, "browser update refused: %s", error);
+        httpd_resp_set_status(r, "400 Bad Request");
+        return httpd_resp_sendstr(r, error);
+    }
+    ESP_LOGI(TAG, "browser update: %u bytes, restarting", (unsigned)got);
+    httpd_resp_sendstr(r, "Updated: the hub restarts with the new firmware");
+    restart_soon();
+    return ESP_OK;
 }
 
 // ---- status page ----
@@ -975,6 +1028,7 @@ static void start_server(void)
         { .uri = "/listen",     .method = HTTP_POST, .handler = listen_post },
         { .uri = "/log/clear",  .method = HTTP_POST, .handler = log_clear_post },
         { .uri = "/command",    .method = HTTP_POST, .handler = command_post },
+        { .uri = "/update",     .method = HTTP_POST, .handler = update_post },
     };
     for (size_t i = 0; i < sizeof common / sizeof common[0]; i++) httpd_register_uri_handler(server, &common[i]);
     if (s_ap_mode) {

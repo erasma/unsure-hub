@@ -333,6 +333,7 @@ typedef struct {
         uint8_t second_raw[2];      // number bytes of the memory record second in the answer
         uint16_t guess_from;        // first number tried for it
         bool ack_due;
+        uint8_t idle;               // check-ins without a memory record, once the read started
         int64_t first_ms;
         char shown[112];        // the line last logged
     } ks;

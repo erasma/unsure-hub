@@ -2574,6 +2574,8 @@ static const struct {
     { { 0xc9, 0x3f }, { 0xc2, 0x30, 0xd5, 0xf1, 0x68 } },
 };
 
+static void ks_answer(flap_t *f, const uint8_t *b, size_t n);
+
 static void ks_set(flap_t *f, unsigned i, uint8_t v)
 {
     f->ks.k[i] = v;
@@ -2589,6 +2591,7 @@ static void ks_report(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
         for (size_t s = 0; s < sizeof KS_SEEDS / sizeof KS_SEEDS[0]; s++) {
             if (memcmp(KS_SEEDS[s].hdr, b + 2, 2)) continue;
             for (unsigned i = 0; i < 5; i++) ks_set(f, 15 + i, KS_SEEDS[s].k15_19[i]);
+            f->ks.k[9] = 0x08;      // low nibble: its record numbers ran ..7, 8, 9, a, b, c
         }
     }
     f->ks.raw5 = b[5];
@@ -2649,22 +2652,72 @@ static void ks_report(flap_t *f, const uint8_t *b, size_t n, flap_time_t t)
         strlcpy(f->ks.shown, line, sizeof f->ks.shown);
         flog(f, "%s", line);
     }
-    // what step 2 would send: a request for the memory, with k9 and k10 as 0
-    const uint32_t need = 1u << 4 | 1u << 6 | 1u << 7 | 1u << 8 | 0xfu << 11 | 0x7u << 15;
-    if ((f->ks.known & need) == need && long_report) {
-        rec_key_t key = { .valid = 1, .raw5 = f->ks.raw5 };
-        memcpy(key.hdr, f->ks.hdr, 2);
-        for (unsigned i = 4; i < REC_KEY_LEN; i++) key.k[i] = (f->ks.known >> i) & 1 ? f->ks.k[i] : 0;
-        uint8_t req[REC_REQUEST_LEN];
-        rec_build_list_request(&key, 0x0100, t.utc, req);
-        char hex[2 * REC_REQUEST_LEN + 1];
-        for (unsigned i = 0; i < REC_REQUEST_LEN; i++) snprintf(hex + 2 * i, 3, "%02x", req[i]);
-        flog(f, "KEYSEARCH would send %s (+ 256 values of byte 17)", hex);
+    ks_answer(f, b, n);
+}
+
+// Step 2: at each check-in, queue the next memory request (it goes out at the next one). Its
+// byte 17, the checksum, is XORed with 0..255 in turn: the bytes the key misses (9's high
+// nibble, 10, the low bits of 11) change the request only there and in the checksum the
+// flap checks, so one of the 256 is right however wrong they are. A request only reads.
+#define KS_NEED (1u << 4 | 1u << 6 | 1u << 7 | 1u << 8 | 0xfu << 11 | 0x7u << 15)
+static void ks_checkin(flap_t *f, flap_time_t t, int64_t now_ms)
+{
+    if (f->ks.done || (f->ks.known & KS_NEED) != KS_NEED || f->ks.tkeys > 4 || !t.valid) return;
+    if (!f->ks.first_ms) {
+        f->ks.first_ms = now_ms;
+        flog(f, "KEYSEARCH ready for session %02x%02x: memory requests start in a minute", f->ks.hdr[0], f->ks.hdr[1]);
     }
+    if (now_ms - f->ks.first_ms < 60000) return;
+    if (f->ks.tries >= 256) {
+        f->ks.done = true;
+        flog(f, "KEYSEARCH no answer to 256 requests: stopped");
+        return;
+    }
+    rec_key_t key = { .valid = 1, .raw5 = f->ks.raw5 };
+    memcpy(key.hdr, f->ks.hdr, 2);
+    for (unsigned i = 4; i < REC_KEY_LEN; i++) key.k[i] = (f->ks.known >> i) & 1 ? f->ks.k[i] : 0;
+    key.k[9] = f->ks.k[9] & 0x0f;                   // high nibble unknown
+    uint16_t number = (uint16_t)(0x0200 + f->ks.tries);
+    uint8_t req[REC_REQUEST_LEN];
+    rec_build_list_request(&key, number, t.utc, req);
+    req[REC_REQUEST_LEN - 1] ^= (uint8_t)f->ks.tries;
+    if (!f->ops.send_record || !f->ops.send_record(f->ops.ctx, req, sizeof req, true)) return;
+    f->ks.number[1] = f->ks.number[0];
+    f->ks.number[0] = number;
+    f->ks.queued_ms = now_ms;
+    if (f->ks.tries % 16 == 0) flog(f, "KEYSEARCH request %u/256 queued", f->ks.tries + 1u);
+    f->ks.tries++;
+}
+
+// Step 2: any report but a passage (38/69), a status (57) or a record 0x09 (21) heard while
+// the requests run is taken for an answer: logged in full, the requests stop, and bytes 9
+// and 10 of the key are read from it if it acknowledges one of the two latest requests
+// (its number in bytes 9, 10, byte 8 of the request being right).
+static void ks_answer(flap_t *f, const uint8_t *b, size_t n)
+{
+    if (!f->ks.tries || f->ks.done || n == 38 || n == 69 || n == 57 || n == 21) return;
+    char hex[2 * 80 + 1];
+    size_t m = n < 80 ? n : 80;
+    for (size_t i = 0; i < m; i++) snprintf(hex + 2 * i, 3, "%02x", b[i]);
+    flog(f, "KEYSEARCH answer after request %u: %s", f->ks.tries, hex);
+    for (int i = 0; i < 2; i++) {
+        uint16_t number = f->ks.number[i];
+        if (!number) continue;
+        // the flap read the request's byte 9 with the true key: its high byte came out as
+        // ours ^ (true k9 ^ our k9); in its report the number is at 9, 10
+        uint8_t k9 = b[9] ^ (uint8_t)number;
+        uint8_t hi = (uint8_t)(number >> 8) ^ (f->ks.k[9] & 0x0f) ^ k9;
+        uint8_t k10 = b[10] ^ hi;
+        flog(f, "KEYSEARCH if it answers request %04x: k9=%02x k10=%02x (byte 17 XOR %u)", number, k9, k10,
+             (unsigned)(f->ks.tries - 1 - i));
+    }
+    f->ks.done = true;
+    flog(f, "KEYSEARCH stopped: send this log");
 }
 
 void flap_checkin(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms)
 {
+    if (n >= 1 && b[0] == 0x08) ks_checkin(f, t, now_ms);
     if (n < 6 || b[0] != 0x08) return;
     if (f->checkin.mv_ms && now_ms - f->checkin.mv_ms < 3 * 3600 * 1000LL) return;
     uint8_t adc = b[3], hr = b[4], mn = b[5];

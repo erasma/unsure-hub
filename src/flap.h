@@ -308,6 +308,11 @@ typedef struct {
         uint16_t number, acked; // the request, the last record of the flap acknowledged
         int64_t deadline_ms;
     } probe;
+    struct {                    // acknowledging every record the flap reports, as the Sure hub does
+        uint16_t number;        // the last one acknowledged
+        uint8_t type;
+        int64_t at_ms;
+    } rec_ack;
     struct {                    // clearing the curfew a flap using records keeps itself: only to
         // get an echo long enough for a capture to solve the deep key (rec_solve_further);
         // nothing of its own is kept, see the log

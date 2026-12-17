@@ -2953,11 +2953,36 @@ void flap_checkin(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t 
     publish(f, FLAP_PUB_BATTERY, 0);
 }
 
+// Acknowledges the first record of a report with the command key, as the Sure hub does: a
+// flap left without it keeps the record waiting (flags bit 0 at every check-in, each answered by
+// an empty frame, logged "resync") and sends it again. A reading or a state request acknowledges
+// its own records. The same record heard again within 15 s is not acknowledged twice.
+static void ack_report(flap_t *f, const uint8_t *b, size_t n, int64_t now_ms)
+{
+    if (!flap_command_key_ready(f) || !f->utc || f->list.step || f->probe.pending) return;
+    if (!memcmp(f->ks.hdr, b + 2, 2) && f->ks.state != KS_DONE) return;   // the keysearch acknowledges its own
+    const rec_key_t *key = &f->st.records.key;
+    if (n < 19 || b[2] != key->hdr[0] || b[3] != key->hdr[1]) return;
+    if ((uint8_t)(b[4] ^ key->k[4]) != (uint8_t)(n - 2)) return;
+    uint8_t type = b[7] ^ key->k[7];
+    if (type == 0x00) return;                                   // an acknowledgement needs none
+    uint16_t number = (uint16_t)((b[9] ^ key->k[9]) | (b[10] ^ key->k[10]) << 8);
+    if (number == f->rec_ack.number && type == f->rec_ack.type && now_ms - f->rec_ack.at_ms < 15000) return;
+    uint8_t frame[REC_ACK_LEN];
+    rec_build_ack_of(key, number, f->utc, type, frame);
+    if (!f->ops.send_record || !f->ops.send_record(f->ops.ctx, frame, sizeof frame, true)) return;
+    f->rec_ack.number = number;
+    f->rec_ack.type = type;
+    f->rec_ack.at_ms = now_ms;
+    flog(f, "RECORD %04x (type %02x) acknowledged", number, type);
+}
+
 void flap_handle_frame(flap_t *f, const uint8_t *b, size_t n, flap_time_t t, int64_t now_ms)
 {
     if (n < 12 || n > 127 || b[0] != 0x01) return;
     ks_report(f, b, n, t);
     flap_session_t *s = learn_key(f, b, n, t);
+    ack_report(f, b, n, now_ms);
     if (f->probe.pending) probe_report(f, b, n, now_ms);
     if (list_report(f, b, n, now_ms, t)) return;
     if (f->list.step && now_ms >= f->list.shown_ms) {

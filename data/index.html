@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Unsure Hub</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="container">
+    <section class="card">
+        <header class="header">
+            <div>
+                <h1>Unsure Hub</h1>
+                <div class="subtitle">Cat flap status</div>
+            </div>
+            <div id="connection" class="badge off"><span class="dot"></span><span id="connection-text">Loading…</span></div>
+        </header>
+        <div class="section-title"><h3>Hub</h3></div>
+        <div class="info-grid">
+            <p><strong>Firmware :</strong> <span id="firmware">-</span></p>
+            <p><strong>Date/time :</strong> <span id="time">-</span></p>
+            <p><strong>Flap session :</strong> <span id="session">-</span></p>
+            <p><strong>Flap clock :</strong> <span id="flap-clock">-</span></p>
+            <p><strong>Command key :</strong> <span id="command-key">-</span></p>
+        </div>
+        <div class="section-title"><h3>Cat flap</h3></div>
+        <div class="info-grid">
+            <p><strong>Last command :</strong> <span id="command-status">-</span></p>
+            <p><strong>Battery :</strong> <span id="battery">-</span></p>
+            <p><strong>Last event :</strong> <span id="last-event">-</span></p>
+        </div>
+        <form method="POST" action="/command" class="controls" id="lock-controls">
+            <span><strong>Lock mode :</strong> <span id="lock-mode">-</span></span>
+            <select name="lock" aria-label="Lock mode" required disabled>
+                <option>Unlocked</option>
+                <option>Keep In</option>
+                <option>Keep Out</option>
+                <option>Locked</option>
+            </select>
+            <button type="submit" class="btn btn-light btn-small" disabled>Set</button>
+        </form>
+    </section>
+    <section class="card">
+        <details open id="curfew-card">
+            <summary>Curfew <span class="muted" id="curfew-summary"></span></summary>
+            <form method="POST" action="/command" id="curfew-controls">
+                <div class="controls">
+                    <span><strong>Curfew :</strong> <span id="curfew-state">-</span></span>
+                    <button type="submit" class="btn btn-light btn-small" name="curfew" value="on" id="curfew-button"
+                            disabled>Enable curfew</button>
+                </div>
+                <div class="table-scroll" id="curfew-times">
+                    <table class="pets" id="curfew-table">
+                        <thead><tr><th>Window</th><th>From</th><th>To</th><th></th></tr></thead>
+                        <tbody>
+                            <tr><td>1</td><td><input type="time" name="lock_at"></td>
+                                <td><input type="time" name="unlock_at"></td>
+                                <td><button type="button" class="btn btn-light btn-small clear" title="Clear this window">✕</button></td></tr>
+                            <tr class="more"><td>2</td><td><input type="time" name="w1l"></td>
+                                <td><input type="time" name="w1u"></td>
+                                <td><button type="button" class="btn btn-light btn-small clear" title="Clear this window">✕</button></td></tr>
+                            <tr class="more"><td>3</td><td><input type="time" name="w2l"></td>
+                                <td><input type="time" name="w2u"></td>
+                                <td><button type="button" class="btn btn-light btn-small clear" title="Clear this window">✕</button></td></tr>
+                            <tr class="more"><td>4</td><td><input type="time" name="w3l"></td>
+                                <td><input type="time" name="w3u"></td>
+                                <td><button type="button" class="btn btn-light btn-small clear" title="Clear this window">✕</button></td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="controls" id="curfew-save"><button type="submit" class="btn btn-light btn-small">Save times</button></div>
+            </form>
+            <p class="muted" id="curfew-note" hidden></p>
+        </details>
+    </section>
+    <section class="card">
+        <details open id="pets-card">
+        <summary>Pets <span class="muted" id="pets-summary"></span></summary>
+        <div id="pets" class="table-scroll"></div>
+        <p class="muted" id="access-note" hidden>Keep Out lets a pet go out but not back in, and Locked stops it both
+            ways: mind where it is, as it may be shut outside.</p>
+        <form method="POST" action="/command" class="controls" id="chip-controls" hidden>
+            <button type="submit" class="btn btn-light btn-small" name="chips" value="read" id="chips-button"
+                    disabled>Read the chips of the flap</button>
+            <span class="muted" id="chips-state"></span>
+        </form>
+        <div id="new-chips"></div>
+        <details id="ignored-chips" hidden>
+            <summary class="muted">Ignored chips</summary>
+            <p class="muted">Chips of forgotten pets: reading the flap no longer adds them. Name one to add it back.</p>
+            <div id="ignored-list"></div>
+        </details>
+        </details>
+    </section>
+    <section class="card">
+        <div class="section-title"><h3>Passages</h3></div>
+        <p class="muted">Latest records of the flap, newest first. With a command key, the hub reads the
+            direction of a passage by itself. On a line asking for it, tell whether the pet went out or came in:
+            it applies to the following passages. Records without a chip are left out.</p>
+        <div id="passages">Nothing since the hub started</div>
+        <div class="section-title"><h3>Calibration</h3></div>
+        <div id="calibration" class="calibration muted">-</div>
+        <form method="POST" action="/passage" id="reset-calibration">
+            <button type="submit" class="btn btn-light btn-small" name="action" value="reset">Reset the calibration</button>
+        </form>
+    </section>
+    <section class="card">
+        <details id="debug">
+            <summary>Debug <span class="muted" id="debug-summary"></span></summary>
+            <div class="section-title"><h3>Listening mode</h3></div>
+            <p class="muted">To follow the exchanges of the flap with any hub: this one sends nothing and logs every
+                frame of the network, whatever the radio address of the hubs. Start listening before plugging a hub
+                in, and unplug it before stopping.</p>
+            <form method="POST" action="/listen" id="listen" class="controls">
+                <span><strong>State :</strong> <span id="listen-state">-</span></span>
+                <button type="submit" class="btn btn-light btn-small" name="action" value="on" id="listen-button"
+                        disabled>Start listening</button>
+            </form>
+            <p><strong>Radio address of this hub :</strong> <code id="hub-address">-</code>
+                <span class="muted" id="hub-address-note"></span>
+                <span id="hub-address-reset"></span></p>
+            <div id="heard" class="table-scroll"></div>
+            <form method="POST" action="/listen" class="controls" id="listen-filter" hidden>
+                <label class="muted">Log of <select name="filter" id="listen-filter-list"></select></label>
+                <button type="submit" class="btn btn-light btn-small">Show</button>
+                <span class="muted">The frames of that hub, and those of the flap to it.</span>
+            </form>
+            <div class="section-title"><h3>Capture a command</h3></div>
+            <p class="muted">Freezes a command reaching further than the command key (a curfew, say), the report of
+                the flap answering it, and its acknowledgement, so it is not lost in the noise of the check-in cycle
+                before it can be read back here. Arm it, then send such a command: from the other hub while
+                listening, or from this one with the button below (a flap using records only).</p>
+            <form method="POST" action="/listen" class="controls" id="capture-controls">
+                <span><strong>State :</strong> <span id="capture-state">-</span></span>
+                <button type="submit" class="btn btn-light btn-small" name="capture" value="arm"
+                        id="capture-arm-button" disabled>Arm the capture</button>
+                <button type="submit" class="btn btn-light btn-small" name="capture" value="clear"
+                        id="capture-clear-button" disabled>Clear</button>
+                <button type="submit" class="btn btn-light btn-small" name="capture" value="solve"
+                        id="capture-solve-button" disabled>Solve</button>
+            </form>
+            <form method="POST" action="/command" class="controls" id="curfew-clear-controls" hidden>
+                <button type="submit" class="btn btn-light btn-small" name="curfew_memory" value="clear"
+                        id="curfew-clear-button" disabled>Write a test curfew</button>
+                <span class="muted">Only to solve the key from its echo: the command key does not reach the
+                    entries, so what the flap ends up storing is not under control, and it may refuse the
+                    command instead. Overwrites the current curfew either way.</span>
+            </form>
+            <p class="muted" id="capture-solved" hidden></p>
+            <div id="capture-frames" class="table-scroll"></div>
+            <div class="section-title" id="clock-title" hidden><h3>Clock of the flap</h3></div>
+            <form method="POST" action="/command" class="controls" id="time-controls" hidden>
+                <button type="submit" class="btn btn-light btn-small" name="time" value="set" id="time-button"
+                        disabled>Set the time of the flap</button>
+                <label class="muted" title="Send the time moved by this many minutes, to test the flap: 0 sends the right time">
+                    offset <input type="number" name="offset" value="0" min="-720" max="720" step="1" id="time-offset"
+                                  style="width:5em"> min</label>
+                <span class="muted" id="time-state"></span>
+            </form>
+            <p class="muted" id="clock-state" hidden></p>
+
+            <div class="section-title"><h3>Log</h3></div>
+            <p id="radio" class="muted">Loading…</p>
+            <p><button type="button" class="btn btn-light btn-small" id="save-log">Save the log</button>
+                <button type="button" class="btn btn-light btn-small" id="clear-log">Clear the log</button>
+                <span class="muted">All the lines received since this page was opened or the log cleared.</span></p>
+            <pre id="log" class="log"></pre>
+        </details>
+    </section>
+    <section class="card">
+        <div class="links">
+            <a href="/">Refresh</a> · <a href="/api/status">API JSON</a> · <a href="/config">⚙️ Configuration</a>
+        </div>
+        <form method="POST" action="/restart" class="center">
+            <button type="submit" class="btn btn-light">Restart the hub</button>
+        </form>
+    </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

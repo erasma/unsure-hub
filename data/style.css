@@ -1,0 +1,343 @@
+:root {
+    --bg: #eef3f7;
+    --card: #fff;
+    --text: #172033;
+    --muted: #70809a;
+    --blue: #0969c8;
+    --green: #168b47;
+    --greenbg: #e7f7ed;
+    --red: #d92d36;
+    --redbg: #fdebed;
+    --line: #dfe6ee
+}
+
+* {
+    box-sizing: border-box
+}
+
+body {
+    margin: 0;
+    padding: 16px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif
+}
+
+.container {
+    width: 100%;
+    max-width: 760px;
+    margin: auto
+}
+
+.card {
+    background: var(--card);
+    border-radius: 22px;
+    padding: 28px;
+    box-shadow: 0 8px 28px rgba(28, 50, 75, .08);
+    margin-bottom: 18px
+}
+
+.header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    padding-bottom: 22px;
+    border-bottom: 1px solid var(--line)
+}
+
+h1 {
+    font-size: 2rem;
+    margin: 0;
+    color: var(--blue);
+    font-weight: 800
+}
+
+.subtitle {
+    color: #7890ad;
+    margin-top: 7px
+}
+
+.badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 15px;
+    border-radius: 24px;
+    font-weight: 750
+}
+
+.dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: currentColor
+}
+
+.on {
+    background: var(--greenbg);
+    color: var(--green)
+}
+
+.off {
+    background: var(--redbg);
+    color: var(--red)
+}
+
+.section-title h3 {
+    margin: 18px 0 4px;
+    font-size: 1.05rem
+}
+
+.info-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 24px;
+    margin-top: 6px
+}
+
+.info-grid p {
+    margin: 0;
+    padding: 3px 0;
+    line-height: 1.35
+}
+
+.btn {
+    border: 0;
+    border-radius: 14px;
+    padding: 13px 18px;
+    margin-top: 14px;
+    font-size: 1rem;
+    font-weight: 750;
+    cursor: pointer
+}
+
+.btn-blue {
+    background: var(--blue);
+    color: #fff
+}
+
+.btn-light {
+    background: #edf2f7;
+    color: var(--text)
+}
+
+.links {
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+    flex-wrap: wrap
+}
+
+.links a {
+    color: var(--blue);
+    text-decoration: none
+}
+
+.form {
+    max-width: 600px;
+    margin: auto
+}
+
+.form .links {
+    margin-top: 18px
+}
+
+.field {
+    margin: 14px 0
+}
+
+.field label {
+    display: block;
+    font-weight: 700;
+    margin-bottom: 6px
+}
+
+.field input {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    font-size: 1rem
+}
+
+.field label.check {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-weight: 400
+}
+
+.field label.check input {
+    width: auto;
+    margin-top: 3px
+}
+
+.center {
+    text-align: center
+}
+
+.count {
+    font-size: 1.7rem;
+    font-weight: 800
+}
+
+.muted {
+    color: var(--muted)
+}
+
+summary {
+    cursor: pointer;
+    font-weight: 750
+}
+
+.log {
+    max-height: 360px;
+    overflow: auto;
+    margin: 0;
+    padding: 12px;
+    background: var(--bg);
+    border-radius: 11px;
+    font-size: .8rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere
+}
+
+.new-chip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px
+}
+
+.new-chip input {
+    padding: 7px;
+    border: 1px solid var(--line);
+    border-radius: 9px
+}
+
+table.pets {
+    width: 100%;
+    border-collapse: collapse
+}
+
+table.pets th {
+    text-align: left;
+    padding: 2px 4px
+}
+
+table.pets td {
+    padding: 3px 4px
+}
+
+.passage {
+    border-top: 1px solid var(--line);
+    padding: 8px 0
+}
+
+.passage p {
+    margin: 0
+}
+
+.passage form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px
+}
+
+.calibration {
+    font-size: .85rem;
+    margin: 6px 0 10px
+}
+
+.btn:disabled {
+    opacity: .4;
+    cursor: default
+}
+
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px
+}
+
+.btn.active {
+    background: var(--blue);
+    color: #fff
+}
+
+/* the table of the status page scrolls sideways on a narrow screen */
+.table-scroll {
+    overflow-x: auto
+}
+
+/* the curfew windows: only as wide as their times, against the left edge */
+#curfew-table {
+    width: auto;
+    margin-top: 8px
+}
+
+#curfew-table th,
+#curfew-table td {
+    text-align: left;
+    padding: 3px 12px 3px 0
+}
+
+#pets td {
+    border-top: 1px solid var(--line);
+    padding: 7px 4px
+}
+
+.chip {
+    font-size: .8rem
+}
+
+#pets form {
+    display: flex;
+    align-items: center;
+    gap: 6px
+}
+
+#pets input[name=name] {
+    width: 8em
+}
+
+.controls select,
+.controls input,
+#curfew-table input,
+#pets select,
+#pets input,
+.passage select {
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 9px
+}
+
+.btn-small {
+    margin: 0;
+    padding: 7px 11px;
+    font-size: .85rem
+}
+
+[hidden] {
+    display: none !important
+}
+
+@media (max-width: 650px) {
+    .header {
+        flex-direction: column
+    }
+
+    .info-grid {
+        grid-template-columns: 1fr
+    }
+
+    .card {
+        padding: 20px
+    }
+}

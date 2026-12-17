@@ -1,0 +1,55 @@
+# Cipher pin-down build: repeats our own 0x0E after each flap rejoin (and once at the
+# 4th check-in after boot; no lock commands) and logs the capture the offline verifier
+# (.scratch/cipher_test.py) checks. App bin only — no merged bin is produced, so it can
+# never erase NVS/Wi-Fi settings when flashed at 0x20000.
+name: Cipher pin build
+
+# Runs only when started by hand (Actions -> Cipher pin build -> Run workflow, or
+# `gh workflow run "Cipher pin build"`). Keeping it off `push` means a commit never
+# silently spends GitHub Actions minutes on the private repository.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-pin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The espressif/idf container plus a full build can exhaust the runner
+      # disk ("No space left on device" during linking), so install IDF
+      # natively instead and free the preinstalled toolsets first.
+      - name: Free disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/lib/jvm || true
+          df -h /
+
+      - name: Install ESP-IDF v5.5.6 (esp32c5)
+        shell: bash
+        run: |
+          git clone --depth 1 --recursive --shallow-submodules \
+            -b v5.5.6 https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          "$HOME/esp-idf/install.sh" esp32c5
+          echo "IDF_PATH=$HOME/esp-idf" >> "$GITHUB_ENV"
+
+      - name: Build pin firmware for ESP32-C5
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          VER="1.0.0-pin-${GITHUB_SHA::7}"
+          sed -i "s/set(PROJECT_VER .*)/set(PROJECT_VER \"${VER}\")/" CMakeLists.txt
+          idf.py set-target esp32c5
+          idf.py -DPIN_CIPHER=1 build
+          mkdir -p fw_out
+          cp build/sureflap_hub.bin fw_out/sureflap_hub_pin.bin
+          ls -lh fw_out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pin-firmware
+          path: fw_out/

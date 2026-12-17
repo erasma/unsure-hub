@@ -1,0 +1,75 @@
+name: Firmware
+
+# Runs only when started by hand. The build installs ESP-IDF natively instead of using
+# the espressif/idf container, which ran out of disk during linking on GitHub's runner.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run firmware protocol tests on the host
+        run: |
+          gcc -std=gnu11 -Wall -Wextra -Werror -I src \
+            src/flap.c src/record.c test/test_flap.c -lm -o /tmp/test_flap
+          /tmp/test_flap
+          gcc -std=gnu11 -Wall -Wextra -Werror -I src \
+            src/record.c test/test_record.c -o /tmp/test_record
+          /tmp/test_record
+          gcc -std=gnu11 -Wall -Wextra -Werror -I src \
+            src/listen.c test/test_listen.c -o /tmp/test_listen
+          /tmp/test_listen
+          gcc -std=gnu11 -Wall -Wextra -Werror -I src \
+            src/capture.c test/test_capture.c -o /tmp/test_capture
+          /tmp/test_capture
+
+  build-firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The espressif/idf container plus a full build exhausts the runner disk
+      # ("No space left on device" during linking), so install IDF natively and
+      # free the preinstalled toolsets first (mirrors .github/workflows/pin.yml).
+      - name: Free disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/lib/jvm || true
+          df -h /
+
+      - name: Install ESP-IDF v5.5.6 (esp32c5)
+        shell: bash
+        run: |
+          git clone --depth 1 --recursive --shallow-submodules \
+            -b v5.5.6 https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          "$HOME/esp-idf/install.sh" esp32c5
+          echo "IDF_PATH=$HOME/esp-idf" >> "$GITHUB_ENV"
+
+      - name: Build ESP32-C5 firmware with the 0x17 cipher path
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          VER="1.0.0-pin-${GITHUB_SHA::7}"
+          sed -i "s/set(PROJECT_VER .*)/set(PROJECT_VER \"${VER}\")/" CMakeLists.txt
+          idf.py set-target esp32c5
+          idf.py -DPIN_CIPHER=1 build
+          mkdir -p fw_out
+          cp build/sureflap_hub.bin fw_out/sureflap_hub.bin
+          esptool.py --chip esp32c5 merge_bin -o fw_out/sureflap_hub_merged.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 4MB \
+            0x2000 build/bootloader/bootloader.bin \
+            0x8000 build/partition_table/partition-table.bin \
+            0xf000 build/ota_data_initial.bin \
+            0x20000 build/sureflap_hub.bin
+          ls -lh fw_out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp32c5-firmware
+          path: fw_out/

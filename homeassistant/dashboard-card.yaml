@@ -1,0 +1,38 @@
+# Example Lovelace dashboard section for Home Assistant (MQTT Auto-Discovery).
+# Pets are numbered 1 to 8. The tiles show the names set on the hub;
+# rename a pet with text.catflap_pet_<slot>_name.
+type: grid
+columns: 2
+square: false
+cards:
+  - type: tile
+    entity: sensor.catflap_pet_1
+    state_content: [state, since]
+  - type: tile
+    entity: sensor.catflap_pet_2
+    state_content: [state, since]
+  - type: tile
+    entity: select.catflap_pet_1_location
+    features:
+      - type: select-options
+  - type: tile
+    entity: select.catflap_pet_2_location
+    features:
+      - type: select-options
+  - type: tile
+    entity: select.catflap_lock_mode
+    name: Set Lock Mode
+    features:
+      - type: select-options
+  - type: tile
+    entity: sensor.catflap_lock_mode
+    name: Flap Lock State
+  - type: tile
+    entity: sensor.catflap_curfew
+    name: Curfew
+  - type: tile
+    entity: sensor.catflap_battery
+    name: Flap Battery
+  - type: tile
+    entity: sensor.catflap_last_event
+    name: Last Event

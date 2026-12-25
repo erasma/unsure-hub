@@ -1,0 +1,5 @@
+dependencies:
+  # <hostname>.local and the _arduino._tcp service used for OTA discovery
+  espressif/mdns: "^1.8.0"
+  # on-board RGB status LED
+  espressif/led_strip: "^3.0.0"

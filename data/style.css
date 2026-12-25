@@ -1,0 +1,602 @@
+:root {
+    --bg: #eef3f7;
+    --card: #fff;
+    --text: #172033;
+    --muted: #70809a;
+    --blue: #0969c8;
+    --bluebg: #e7f0fb;
+    --green: #168b47;
+    --greenbg: #e7f7ed;
+    --red: #d92d36;
+    --redbg: #fdebed;
+    --amber: #c2740a;
+    --amberbg: #fdf1e0;
+    --slate: #64748b;
+    --slatebg: #eef1f5;
+    --line: #dfe6ee
+}
+
+* {
+    box-sizing: border-box
+}
+
+body {
+    margin: 0;
+    padding: 16px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+    line-height: 1.45
+}
+
+.container {
+    width: 100%;
+    max-width: 760px;
+    margin: auto
+}
+
+/* ---- page header: title + connection, not a card ---- */
+.topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 6px 4px 16px
+}
+
+.card {
+    background: var(--card);
+    border-radius: 22px;
+    padding: 26px 28px;
+    box-shadow: 0 8px 28px rgba(28, 50, 75, .08);
+    margin-bottom: 18px
+}
+
+h1 {
+    font-size: 1.9rem;
+    margin: 0;
+    color: var(--blue);
+    font-weight: 800;
+    letter-spacing: -.02em
+}
+
+.subtitle {
+    color: #7890ad;
+    margin-top: 4px;
+    font-size: .95rem
+}
+
+.badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 15px;
+    border-radius: 24px;
+    font-weight: 750;
+    font-size: .9rem;
+    white-space: nowrap
+}
+
+.dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: currentColor
+}
+
+.on {
+    background: var(--greenbg);
+    color: var(--green)
+}
+
+.off {
+    background: var(--redbg);
+    color: var(--red)
+}
+
+/* ---- hero: the one-glance answer ---- */
+.hero {
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, #fff, #fbfdff)
+}
+
+.hero-main {
+    display: flex;
+    align-items: center;
+    gap: 16px
+}
+
+.hero-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    flex: none
+}
+
+.st-open {
+    background: var(--green);
+    box-shadow: 0 0 0 5px rgba(22, 139, 71, .14)
+}
+
+.st-curfew {
+    background: var(--blue);
+    box-shadow: 0 0 0 5px rgba(9, 105, 200, .14)
+}
+
+.st-locked {
+    background: var(--slate);
+    box-shadow: 0 0 0 5px rgba(100, 116, 139, .14)
+}
+
+.st-warn {
+    background: var(--amber);
+    box-shadow: 0 0 0 5px rgba(194, 116, 10, .16)
+}
+
+.hero-copy {
+    min-width: 0
+}
+
+.hero-text {
+    font-size: 1.55rem;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -.01em
+}
+
+.hero-sub {
+    color: var(--muted);
+    margin-top: 2px
+}
+
+.hero-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px
+}
+
+.fact {
+    background: var(--bg);
+    border-radius: 999px;
+    padding: 6px 13px;
+    font-size: .85rem;
+    color: var(--muted)
+}
+
+.fact-warn {
+    color: var(--amber);
+    background: var(--amberbg);
+    font-weight: 700
+}
+
+.hero-lock {
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line)
+}
+
+.hero-lock-label {
+    font-weight: 750
+}
+
+/* ---- card headers ---- */
+.card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 4px
+}
+
+.card-head h2 {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: 800;
+    letter-spacing: -.01em
+}
+
+.card-desc {
+    color: var(--muted);
+    margin: 0 0 12px;
+    font-size: .92rem
+}
+
+.pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: .8rem;
+    font-weight: 750;
+    white-space: nowrap
+}
+
+.pill-blue {
+    background: var(--bluebg);
+    color: var(--blue)
+}
+
+.pill-grey {
+    background: var(--slatebg);
+    color: var(--slate)
+}
+
+.pill-green {
+    background: var(--greenbg);
+    color: var(--green)
+}
+
+/* ---- the flap curfew window ---- */
+.curfew-window {
+    font-size: 1.3rem;
+    font-weight: 800;
+    letter-spacing: -.01em;
+    margin: 6px 0 4px
+}
+
+/* which curfew is in force, at a glance: blue while the flap's own schedule runs */
+.curfew-active {
+    margin: 8px 0 4px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--slatebg);
+    color: var(--slate);
+    font-size: .92rem;
+    font-weight: 600
+}
+
+.curfew-active-flap {
+    background: var(--bluebg);
+    color: var(--blue)
+}
+
+.curfew-actions {
+    margin-top: 12px
+}
+
+/* nested disclosures (hub curfew, ignored chips) */
+details.sub {
+    margin-top: 16px;
+    border-top: 1px solid var(--line);
+    padding-top: 12px
+}
+
+details.sub > summary {
+    color: var(--muted);
+    font-size: .95rem
+}
+
+/* ---- section titles (inside Advanced) ---- */
+.section-title h3 {
+    margin: 20px 0 4px;
+    font-size: 1rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    font-weight: 750
+}
+
+.info-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 24px;
+    margin-top: 6px
+}
+
+.info-grid p {
+    margin: 0;
+    padding: 3px 0;
+    line-height: 1.35
+}
+
+/* ---- buttons ---- */
+.btn {
+    border: 0;
+    border-radius: 14px;
+    padding: 12px 18px;
+    margin-top: 14px;
+    font-size: 1rem;
+    font-weight: 750;
+    cursor: pointer;
+    font-family: inherit
+}
+
+.btn-blue {
+    background: var(--blue);
+    color: #fff
+}
+
+.btn-light {
+    background: #edf2f7;
+    color: var(--text)
+}
+
+.btn-light:hover:not(:disabled) {
+    background: #e2e9f1
+}
+
+.btn:disabled {
+    opacity: .4;
+    cursor: default
+}
+
+.btn-small {
+    margin: 0;
+    padding: 8px 13px;
+    font-size: .85rem
+}
+
+.btn.active {
+    background: var(--blue);
+    color: #fff
+}
+
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px
+}
+
+.links {
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+    flex-wrap: wrap
+}
+
+.links a {
+    color: var(--blue);
+    text-decoration: none
+}
+
+/* ---- tables ---- */
+.table-scroll {
+    overflow-x: auto
+}
+
+table.pets {
+    width: 100%;
+    border-collapse: collapse
+}
+
+table.pets th {
+    text-align: left;
+    padding: 2px 4px;
+    color: var(--muted);
+    font-size: .85rem;
+    font-weight: 700
+}
+
+table.pets td {
+    padding: 3px 4px
+}
+
+#pets td {
+    border-top: 1px solid var(--line);
+    padding: 8px 4px
+}
+
+#pets form {
+    display: flex;
+    align-items: center;
+    gap: 6px
+}
+
+#pets input[name=name] {
+    width: 8em
+}
+
+#curfew-table {
+    width: auto;
+    margin-top: 8px
+}
+
+#curfew-table th,
+#curfew-table td {
+    text-align: left;
+    padding: 3px 12px 3px 0
+}
+
+#heard-table {
+    margin-top: 8px
+}
+
+/* ---- recent activity ---- */
+.activity .passage {
+    border-top: 1px solid var(--line);
+    padding: 9px 0
+}
+
+.activity .passage:first-child {
+    border-top: 0
+}
+
+.passage p {
+    margin: 0
+}
+
+.passage form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px
+}
+
+.calibration {
+    font-size: .85rem;
+    margin: 6px 0 10px
+}
+
+/* ---- log ---- */
+.log {
+    max-height: 360px;
+    overflow: auto;
+    margin: 0;
+    padding: 12px;
+    background: var(--bg);
+    border-radius: 11px;
+    font-size: .8rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere
+}
+
+/* ---- new / ignored chips ---- */
+.new-chip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px
+}
+
+.new-chip input {
+    padding: 7px;
+    border: 1px solid var(--line);
+    border-radius: 9px
+}
+
+.chip {
+    font-size: .8rem
+}
+
+/* ---- inputs ---- */
+.controls select,
+.controls input,
+#curfew-table input,
+#pets select,
+#pets input,
+.passage select,
+#curfew-edit-form input,
+#curfew-edit-form select {
+    padding: 7px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    font-family: inherit;
+    font-size: .9rem
+}
+
+#curfew-edit-form label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: .9rem
+}
+
+/* ---- forms (configuration page) ---- */
+.form {
+    max-width: 600px;
+    margin: auto
+}
+
+.form .links {
+    margin-top: 18px
+}
+
+.field {
+    margin: 14px 0
+}
+
+.field label {
+    display: block;
+    font-weight: 700;
+    margin-bottom: 6px
+}
+
+.field input {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    font-size: 1rem
+}
+
+.field label.check {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-weight: 400
+}
+
+.field label.check input {
+    width: auto;
+    margin-top: 3px
+}
+
+.center {
+    text-align: center
+}
+
+.count {
+    font-size: 1.7rem;
+    font-weight: 800
+}
+
+.muted {
+    color: var(--muted)
+}
+
+summary {
+    cursor: pointer;
+    font-weight: 750
+}
+
+summary:hover {
+    color: var(--blue)
+}
+
+/* ---- advanced & danger ---- */
+#debug > summary {
+    font-size: 1.05rem;
+    padding: 2px 0
+}
+
+.danger {
+    margin-top: 22px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line)
+}
+
+.danger .btn {
+    color: var(--red)
+}
+
+/* ---- footer ---- */
+.footer {
+    text-align: center;
+    padding: 18px 28px
+}
+
+.credit {
+    margin-top: 10px;
+    font-size: .8rem
+}
+
+[hidden] {
+    display: none !important
+}
+
+@media (max-width: 650px) {
+    .topbar {
+        flex-direction: column
+    }
+
+    .info-grid {
+        grid-template-columns: 1fr
+    }
+
+    .card {
+        padding: 20px
+    }
+
+    .hero-text {
+        font-size: 1.35rem
+    }
+
+    .curfew-window {
+        font-size: 1.15rem
+    }
+}

@@ -1,0 +1,12 @@
+# Build outputs, toolchains & secrets
+.pio/
+build/
+sdkconfig
+sdkconfig.old
+sdkconfig.esp32c5*
+managed_components/
+dependencies.lock
+
+# IDE & OS files
+.idea/
+.DS_Store
